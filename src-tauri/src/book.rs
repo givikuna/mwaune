@@ -1,10 +1,82 @@
+use blake3::Hasher;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
-use crate::extract::{AcademicMetadata, BookType, FileType};
-use crate::notes::Note;
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum FileType {
+    Pdf,
+    Epub,
+    Mobi,
+}
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+impl FileType {
+    pub fn ext(self) -> &'static str {
+        match self {
+            | Self::Pdf => "pdf",
+            | Self::Epub => "epub",
+            | Self::Mobi => "mobi",
+        }
+    }
+
+    pub fn from_ext(ext: &str) -> Option<Self> {
+        match ext.to_ascii_lowercase().as_str() {
+            | "pdf" => Some(Self::Pdf),
+            | "epub" => Some(Self::Epub),
+            | "mobi" => Some(Self::Mobi),
+            | _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum BookType {
+    Book,
+    Paper,
+    AcademicPaper,
+    Other(String),
+}
+
+#[derive(
+    Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum PdfDarkMode {
+    #[default]
+    Default,
+    StandardDark,
+    ThemedDark,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ContributorRole {
+    Editor,
+    Illustrator,
+    Translator,
+    Contributor,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct Contributor {
+    pub name: String,
+    pub role: ContributorRole,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct AcademicMetadata {
+    pub institution: Option<String>,
+    pub doi: Option<String>,
+    pub journal: Option<String>,
+    pub volume: Option<String>,
+    pub issue: Option<String>,
+    pub publisher: Option<String>,
+    pub isbn: Option<String>,
+    pub url: Option<String>,
+    pub pages_range: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct Progress {
     pub page: u32,
     pub percentage: f32,
@@ -16,83 +88,53 @@ pub struct Book {
     pub id: String,
     pub title: String,
     pub authors: Vec<String>,
+    #[serde(default)]
+    pub contributors: Vec<Contributor>,
     pub genres: Vec<String>,
     pub language: String,
     pub year: Option<i32>,
     pub pages: Option<u32>,
-    pub cover_path: Option<PathBuf>,
-    pub file_path: PathBuf,
+    pub cover_file: Option<String>,
+    pub book_file: String,
     pub file_type: FileType,
     pub book_type: BookType,
     pub read: bool,
     pub progress: Progress,
-    pub notes: Vec<Note>,
+
+    #[serde(default)]
+    pub pdf_dark_mode: PdfDarkMode,
     pub academic_meta: Option<AcademicMetadata>,
 }
 
-impl Book {
-    pub fn new(
-        id: String,
-        file_path: PathBuf,
-        file_type: FileType,
-        title: String,
-        authors: Vec<String>,
-        genres: Vec<String>,
-        language: String,
-        year: Option<i32>,
-        pages: Option<u32>,
-        book_type: BookType,
-        academic_meta: Option<AcademicMetadata>,
-    ) -> Self {
-        Self {
-            id,
-            title,
-            authors,
-            genres,
-            language,
-            year,
-            pages,
-            cover_path: None,
-            file_path,
-            file_type,
-            book_type,
-            read: false,
-            progress: Progress {
-                page: 0,
-                percentage: 0.0,
-                updated_at: 0,
-            },
-            notes: vec![],
-            academic_meta,
-        }
+pub fn compute_book_id(title: &str, authors: &[String]) -> String {
+    let mut hasher: Hasher = blake3::Hasher::new();
+
+    hasher.update(title.trim().to_lowercase().as_bytes());
+    hasher.update(b"\x1f");
+
+    for author in authors {
+        hasher.update(author.trim().to_lowercase().as_bytes());
+        hasher.update(b"\x1e");
     }
 
-    /*
-    pub fn update_from_payload(&mut self, payload: crate::commands::UpdateBookPayload) {
-        if let Some(title) = payload.title {
-            self.title = title;
-        }
-        if let Some(authors) = payload.authors {
-            self.authors = authors;
-        }
-        if let Some(genres) = payload.genres {
-            self.genres = genres;
-        }
-        if let Some(language) = payload.language {
-            self.language = language;
-        }
-        if let Some(year) = payload.year {
-            self.year = Some(year);
-        }
-        if let Some(book_type) = payload.book_type {
-            self.book_type = book_type;
-        }
-        if let Some(academic_meta) = payload.academic_meta {
-            self.academic_meta = Some(academic_meta);
-        }
-        if let Some(read) = payload.read {
-            self.read = read;
-        }
+    hasher.finalize().to_hex()[..16].to_string()
+}
+
+pub fn with_progress(book: &Book, page: u32, now_unix: i64) -> Book {
+    let percentage: f32 = match book.pages {
+        | Some(total) if total > 0 => {
+            (page as f32 / total as f32).clamp(0.0, 1.0)
+        },
+        | _ => 0.0,
+    };
+
+    Book {
+        progress: Progress {
+            page,
+            percentage,
+            updated_at: now_unix,
+        },
+        read: book.read || percentage >= 0.99,
+        ..book.clone()
     }
-    */
 }

@@ -1,17 +1,25 @@
 {
     "cSpell.words": [
+        "Adwaita",
+        "aigest",
+        "Bibtex",
         "Bootstrapper",
+        "Catppuccin",
+        "cdylib",
+        "chrono",
         "dbus",
         "direnv",
         "epub",
         "epubs",
         "givikuna",
+        "Horiz",
         "huggingface",
         "langserver",
         "librsvg",
         "libsoup",
         "libxkbcommon",
         "lopdf",
+        "Macchiato",
         "mdata",
         "mgmt",
         "mobi",
@@ -25,14 +33,16 @@
         "pdfs",
         "pixbuf",
         "pkgs",
+        "rects",
         "rustc",
         "serde",
+        "staticlib",
         "TAURI",
         "thiserror",
         "webkitgtk"
     ],
     "rust-analyzer.server.path": "rust-analyzer",
-    "editor.defaultFormatter": "rust-lang.rust-analyzer",
+    "editor.defaultFormatter": "esbenp.prettier-vscode",
     "[rust]": {
         "editor.defaultFormatter": "statiolake.vscode-rustfmt",
         "editor.formatOnSave": true
@@ -56,5 +66,18 @@
     },
     "[svelte]": {
         "editor.defaultFormatter": "svelte.svelte-vscode"
-    }
+    },
+    "eslint.useFlatConfig": true,
+    "eslint.validate": [
+        "javascript",
+        "javascriptreact",
+        "typescript",
+        "typescriptreact",
+        "svelte"
+    ],
+    "editor.codeActionsOnSave": {
+        "source.fixAll.eslint": "explicit"
+    },
+    "editor.formatOnSave": true,
+    "svelte.enable-ts-plugin": true
 }

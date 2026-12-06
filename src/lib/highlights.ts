@@ -1,0 +1,123 @@
+import * as O from "fp-ts/Option";
+import type { HighlightColor, HighlightRect, Note } from "./types";
+
+export interface RectLike {
+    readonly left:   number;
+    readonly top:    number;
+    readonly width:  number;
+    readonly height: number;
+}
+
+export interface HighlightStyle {
+    readonly fill:   string;
+    readonly border: string;
+}
+
+export const HIGHLIGHT_STYLES: Readonly<
+    Record<HighlightColor, HighlightStyle>
+> = {
+    yellow: { fill: "rgba(250, 204, 21, 0.34)", border: "#facc15" },
+    green:  { fill: "rgba(152, 151, 26, 0.34)", border: "#98971a" },
+    blue:   { fill: "rgba(69, 133, 136, 0.36)", border: "#458588" },
+    pink:   { fill: "rgba(211, 134, 155, 0.36)", border: "#d3869b" },
+    orange: { fill: "rgba(254, 128, 25, 0.34)", border: "#fe8019" },
+    red:    { fill: "rgba(204, 36, 29, 0.34)", border: "#cc241d" },
+};
+
+const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
+
+export const normalizeClientRects = (
+    clientRects: readonly RectLike[],
+    pageRect: RectLike,
+): readonly HighlightRect[] => {
+    if (pageRect.width <= 0 || pageRect.height <= 0) return [];
+
+    return clientRects
+        .map((r): HighlightRect => {
+            const x1 = clamp01((r.left - pageRect.left) / pageRect.width);
+            const y1 = clamp01((r.top - pageRect.top) / pageRect.height);
+            const x2 = clamp01(
+                (r.left + r.width - pageRect.left) / pageRect.width,
+            );
+            const y2 = clamp01(
+                (r.top + r.height - pageRect.top) / pageRect.height,
+            );
+            return {
+                x:      x1,
+                y:      y1,
+                width:  x2 - x1,
+                height: y2 - y1,
+            };
+        })
+        .filter((r) => r.width >= 0.002 && r.height >= 0.002);
+};
+
+export const mergeLineRects = (
+    rects: readonly HighlightRect[],
+): readonly HighlightRect[] => {
+    const sorted = [...rects].sort((a, b) =>
+        Math.abs(a.y - b.y) > 0.004 ? a.y - b.y : a.x - b.x,
+    );
+
+    return sorted.reduce<readonly HighlightRect[]>((acc, cur) => {
+        const prev = acc[acc.length - 1];
+        if (!prev) return [cur];
+
+        const prevBottom = prev.y + prev.height;
+        const curBottom = cur.y + cur.height;
+        const vOverlap =
+            Math.min(prevBottom, curBottom) - Math.max(prev.y, cur.y);
+        const minH = Math.min(prev.height, cur.height);
+        const sameLine = minH > 0 && vOverlap / minH >= 0.55;
+        const closeHoriz = cur.x <= prev.x + prev.width + 0.012;
+
+        if (!sameLine || !closeHoriz) return [...acc, cur];
+
+        const mergedX = Math.min(prev.x, cur.x);
+        const mergedY = Math.min(prev.y, cur.y);
+        const mergedRight = Math.max(prev.x + prev.width, cur.x + cur.width);
+        const mergedBottom = Math.max(prevBottom, curBottom);
+
+        return [
+            ...acc.slice(0, -1),
+            {
+                x:      mergedX,
+                y:      mergedY,
+                width:  mergedRight - mergedX,
+                height: mergedBottom - mergedY,
+            },
+        ];
+    }, []);
+};
+
+export const notesForPage = (
+    notes: readonly Note[],
+    page: number,
+): readonly Note[] => notes.filter((n) => n.page === page);
+
+export const sortNotesByPage = (notes: readonly Note[]): readonly Note[] =>
+    [...notes].sort((a, b) =>
+        a.page !== b.page ? a.page - b.page : a.created_at - b.created_at,
+    );
+
+export const findNoteAtPoint = (
+    notes: readonly Note[],
+    page: number,
+    nx: number,
+    ny: number,
+): O.Option<Note> => {
+    const hit = notesForPage(notes, page)
+        .slice()
+        .reverse()
+        .find((note) =>
+            note.rects.some(
+                (r) =>
+                    nx >= r.x
+                    && nx <= r.x + r.width
+                    && ny >= r.y
+                    && ny <= r.y + r.height,
+            ),
+        );
+
+    return O.fromNullable(hit);
+};

@@ -1,0 +1,53 @@
+* {
+    box-sizing: border-box;
+}
+
+html,
+body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: "JetBrains Mono", "Fira Code", monospace;
+}
+
+.tui-btn {
+    background: none;
+    border: none;
+    color: var(--fg-muted);
+    font-family: inherit;
+    font-size: 0.95rem;
+    cursor: pointer;
+    padding: 0.15rem 0.25rem;
+}
+
+.tui-btn:hover:not(:disabled) {
+    color: var(--fg);
+}
+
+.tui-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.tui-btn.accent {
+    color: var(--accent);
+}
+
+.tui-btn.danger {
+    color: var(--danger);
+}
+
+.tui-input {
+    background: var(--bg-alt);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    padding: 0.35rem 0.55rem;
+    font-family: inherit;
+    font-size: 0.9rem;
+}
+
+.tui-input:focus {
+    outline: none;
+    border-color: var(--accent);
+}

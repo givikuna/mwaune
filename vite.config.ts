@@ -15,11 +15,11 @@ export default vite.defineConfig({
     build: {
         rollupOptions: {
             output: {
-                manualChunks(id: string): string {
+                manualChunks(id: string): string | undefined {
                     if (id.includes("pdfjs-dist")) {
                         return "pdfjs";
                     }
-                    return "";
+                    return undefined;
                 },
             },
         },

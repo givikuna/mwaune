@@ -1,6 +1,5 @@
+use crate::{book::BookType, types::read_status::ReadStatus};
 use serde::{Deserialize, Serialize};
-
-use crate::{extract::BookType, types::read_status::ReadStatus};
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct FilterOptions {

@@ -20,7 +20,9 @@
         "preview": "vite preview",
         "tauri": "tauri",
         "tauri:dev": "tauri dev",
-        "tauri:build": "tauri build"
+        "tauri:build": "tauri build",
+        "format": "prettier --write . && eslint . --fix",
+        "lint": "eslint ."
     },
     "dependencies": {
         "@tauri-apps/plugin-dialog": "^2.7.2",
@@ -31,13 +33,18 @@
         "underscore": "^1.13.8"
     },
     "devDependencies": {
+        "@eslint/js": "^10.0.1",
         "@huggingface/prettier-plugin-vertical-align": "^0.3.1",
+        "@stylistic/eslint-plugin": "^6.0.1",
         "@sveltejs/vite-plugin-svelte": "^7.3.0",
         "@tauri-apps/api": "^2.11.1",
         "@tauri-apps/cli": "^2.11.4",
         "@types/node": "^26.4.0",
         "@types/ramda": "^0.32.0",
         "@types/underscore": "^1.13.0",
+        "eslint": "^10.16.0",
+        "eslint-config-prettier": "^10.1.9",
+        "eslint-plugin-functional": "^10.0.1",
         "prettier-plugin-svelte": "^4.1.1",
         "svelte": "^5.56.10",
         "typescript": "^7.0.2",

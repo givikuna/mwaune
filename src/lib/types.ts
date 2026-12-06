@@ -1,137 +1,193 @@
-import { Option } from "fp-ts/Option";
+import type { Option } from "fp-ts/Option";
 
-// ---------- basics ----------
+// ---------- themes & enums ----------
 
-export enum Theme {
-    Gruvbox = "gruvbox",
-    Nordic = "nordic",
+export const ALL_THEMES = [
+    "gruvbox",
+    "adwaita",
+    "catppuccin-latte",
+    "catppuccin-frappe",
+    "catppuccin-macchiato",
+    "catppuccin-mocha",
+    "nordic",
+    "tokyo-night",
+] as const;
+
+export type Theme = (typeof ALL_THEMES)[number];
+
+export type FileType = "pdf" | "epub" | "mobi";
+
+export type BookType =
+    "book" | "paper" | "academic-paper" | { readonly other: string };
+
+export type PdfDarkMode = "default" | "standard-dark" | "themed-dark";
+
+export type ContributorRole =
+    "editor" | "illustrator" | "translator" | "contributor";
+
+export interface Contributor {
+    readonly name: string;
+    readonly role: ContributorRole;
 }
 
-export enum FileType {
-    Pdf = "pdf",
-    Epub = "epub",
-    Mobi = "mobi",
-}
+export const ALL_HIGHLIGHT_COLORS = [
+    "yellow",
+    "green",
+    "blue",
+    "pink",
+    "orange",
+    "red",
+] as const;
 
-export enum BookType {
-    Book = "book",
-    Paper = "paper",
-    AcademicPaper = "academic-paper",
-}
+export type HighlightColor = (typeof ALL_HIGHLIGHT_COLORS)[number];
+
+export type ReadStatus = "read" | "unread" | "in-progress";
+
+export type CitationFormat = "bibtex" | "apa" | "mla" | "chicago";
+
+// ---------- routing ----------
+
+export type Route =
+    | { readonly page: "main" }
+    | { readonly page: "settings" }
+    | { readonly page: "book"; readonly bookId: string };
+
+// ---------- domain models ----------
 
 export interface Progress {
-    page:       number;
-    percentage: number;
-    updated_at: number;
+    readonly page:       number;
+    readonly percentage: number;
+    readonly updated_at: number;
 }
 
-export enum HighlightColor {
-    Yellow = "yellow",
-    Green = "green",
-    Blue = "blue",
-    Pink = "pink",
-    Orange = "orange",
-    Red = "red",
+export interface HighlightRect {
+    readonly x:      number;
+    readonly y:      number;
+    readonly width:  number;
+    readonly height: number;
 }
-
-export enum ReadStatus {
-    Read = "read",
-    Unread = "unread",
-    InProgress = "in-progress",
-}
-
-// ---------- config ----------
-
-export interface Config {
-    theme:             Theme;
-    custom_genres:     string[];
-    calm_mode_default: boolean;
-    data_dir:          string;
-}
-
-// ---------- notes ----------
 
 export interface Note {
-    id:         string;
-    page:       string;
-    text:       string;
-    color:      HighlightColor;
-    created_at: number;
-    updated_at: number;
+    readonly id:         string;
+    readonly page:       number;
+    readonly quote:      Option<string>;
+    readonly text:       string;
+    readonly color:      HighlightColor;
+    readonly rects:      readonly HighlightRect[];
+    readonly created_at: number;
+    readonly updated_at: number;
 }
-
-// ---------- metadata ----------
 
 export interface AcademicMetadata {
-    institution: Option<string>;
-    doi:         Option<string>;
-    journal:     Option<string>;
-    volume:      Option<string>;
-    issue:       Option<string>;
+    readonly institution: Option<string>;
+    readonly doi:         Option<string>;
+    readonly journal:     Option<string>;
+    readonly volume:      Option<string>;
+    readonly issue:       Option<string>;
+    readonly publisher:   Option<string>;
+    readonly isbn:        Option<string>;
+    readonly url:         Option<string>;
+    readonly pages_range: Option<string>;
 }
 
-// ---------- book ----------
-
 export interface Book {
-    id:            string;
-    title:         string;
-    authors:       string;
-    genres:        string[];
-    language:      string;
-    year:          Option<number>;
-    pages:         Option<number>;
-    cover_path:    Option<string>;
-    file_path:     string;
-    file_type:     FileType;
-    book_type:     BookType;
-    read:          boolean;
-    progress:      Progress;
-    notes:         Note[];
-    academic_meta: Option<AcademicMetadata>;
-    status:        ReadStatus;
+    readonly id:            string;
+    readonly title:         string;
+    readonly authors:       readonly string[];
+    readonly contributors:  readonly Contributor[];
+    readonly genres:        readonly string[];
+    readonly language:      string;
+    readonly year:          Option<number>;
+    readonly pages:         Option<number>;
+    readonly cover_file:    Option<string>;
+    readonly book_file:     string;
+    readonly file_type:     FileType;
+    readonly book_type:     BookType;
+    readonly read:          boolean;
+    readonly progress:      Progress;
+    readonly pdf_dark_mode: PdfDarkMode;
+    readonly academic_meta: Option<AcademicMetadata>;
+}
+
+export interface Config {
+    readonly theme:                 Theme;
+    readonly custom_genres:         readonly string[];
+    readonly custom_types:          readonly string[];
+    readonly calm_mode_default:     boolean;
+    readonly auto_extract_metadata: boolean;
+    readonly data_dir:              string;
+}
+
+export interface LibraryStatus {
+    readonly config:             Config;
+    readonly nix_managed_config: boolean;
+    readonly books:              readonly Book[];
+}
+
+export interface ExtractedMetadata {
+    readonly title:     Option<string>;
+    readonly authors:   readonly string[];
+    readonly year:      Option<number>;
+    readonly pages:     Option<number>;
+    readonly file_type: FileType;
 }
 
 // ---------- filters ----------
 
 export interface FilterOptions {
-    query:       Option<string>;
-    genre:       Option<string>;
-    language:    Option<string>;
-    book_type:   Option<BookType>;
-    read_status: Option<ReadStatus>;
-    year_range:  Option<[number, number]>;
-    page_range:  Option<[number, number]>;
+    readonly query:       Option<string>;
+    readonly genre:       Option<string>;
+    readonly language:    Option<string>;
+    readonly book_type:   Option<BookType>;
+    readonly read_status: Option<ReadStatus>;
+    readonly year_range:  Option<readonly [number, number]>;
+    readonly page_range:  Option<readonly [number, number]>;
 }
 
 // ---------- api payloads ----------
 
 export interface AddBookPayload {
-    file_path:     string;
-    title:         Option<string>;
-    authors:       Option<string[]>;
-    genre:         Option<string>;
-    language:      Option<string>;
-    year:          Option<number>;
-    book_type:     BookType;
-    academic_meta: Option<AcademicMetadata>;
+    readonly file_path:         string;
+    readonly cover_source_path: Option<string>;
+    readonly title:             string;
+    readonly authors:           readonly string[];
+    readonly contributors:      readonly Contributor[];
+    readonly genres:            readonly string[];
+    readonly language:          string;
+    readonly year:              Option<number>;
+    readonly pages:             Option<number>;
+    readonly book_type:         BookType;
+    readonly academic_meta:     Option<AcademicMetadata>;
 }
 
 export interface UpdateBookPayload {
-    title:         Option<string>;
-    authors:       Option<string[]>;
-    genre:         Option<string>;
-    language:      Option<string>;
-    year:          Option<number>;
-    book_type:     Option<BookType>;
-    academic_meta: Option<AcademicMetadata>;
-    read:          Option<boolean>;
+    readonly title:         Option<string>;
+    readonly authors:       Option<readonly string[]>;
+    readonly contributors:  Option<readonly Contributor[]>;
+    readonly genres:        Option<readonly string[]>;
+    readonly language:      Option<string>;
+    readonly year:          Option<number>;
+    readonly pages:         Option<number>;
+    readonly book_type:     Option<BookType>;
+    readonly academic_meta: Option<AcademicMetadata>;
+    readonly read:          Option<boolean>;
+    readonly progress:      Option<Progress>;
+}
+
+export interface AddNoteParams {
+    readonly bookId: string;
+    readonly page:   number;
+    readonly quote:  Option<string>;
+    readonly text:   string;
+    readonly color:  HighlightColor;
+    readonly rects:  readonly HighlightRect[];
 }
 
 // ---------- errors ----------
 
 export type AppError =
-    | { kind: "Network"; message: string }
-    | { kind: "FileSystem"; message: string }
-    | { kind: "Validation"; message: string }
-    | { kind: "NotFound"; message: string }
-    | { kind: "Unknown"; message: string };
+    | { readonly kind: "Network"; readonly message: string }
+    | { readonly kind: "FileSystem"; readonly message: string }
+    | { readonly kind: "Validation"; readonly message: string }
+    | { readonly kind: "NotFound"; readonly message: string }
+    | { readonly kind: "Unknown"; readonly message: string };

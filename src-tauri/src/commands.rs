@@ -1,48 +1,127 @@
-use anyhow::Result;
-use std::io::Error;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
-use tauri::State;
-
-use crate::book::Book;
-use crate::config::Config;
-use crate::extract::{extract_metadata, AcademicMetadata, BookType, FileType};
-use crate::metadata::MetadataStore;
-use crate::notes::{HighlightColor, Note};
-// use crate::search::filter_books;
-use crate::types::{
-    book_payload::{AddBookPayload, UpdateBookPayload},
-    filter_options::FilterOptions,
-    read_status::ReadStatus,
+use crate::book::{
+    compute_book_id, with_progress, Book, FileType, PdfDarkMode, Progress,
 };
+use crate::citations::{format_citation, CitationFormat};
+use crate::config::{self, Config};
+use crate::extract::{extract_metadata, ExtractedMetadata};
+use crate::metadata::MetadataStore;
+use crate::notes::{self, HighlightColor, HighlightRect, Note, NoteFile};
+use crate::types::{AddBookPayload, UpdateBookPayload};
+use serde::Serialize;
+use std::ffi::OsStr;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+use tauri::{ipc::Response, State};
 
 pub struct AppState {
     pub config: Mutex<Config>,
     pub metadata: Mutex<MetadataStore>,
 }
 
-pub fn compute_hash(path: &Path) -> Result<String, anyhow::Error> {
-    let data = std::fs::read(path)?;
-    let hash = blake3::hash(&data);
-    Ok(hash.to_hex().to_string())
+#[derive(Debug, Serialize)]
+pub struct LibraryStatus {
+    pub config: Config,
+    pub nix_managed_config: bool,
+    pub books: Vec<Book>,
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d: Duration| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 #[tauri::command]
-pub async fn get_books(
+pub async fn get_library_status(
     state: State<'_, AppState>,
-    filters: Option<FilterOptions>,
-) -> Result<Vec<Book>, String> {
-    let books = &state.metadata.lock().unwrap().books;
+) -> Result<LibraryStatus, String> {
+    let cfg: Config = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .clone();
+    let books: Vec<Book> = state
+        .metadata
+        .lock()
+        .map_err(|_| "Metadata lock poisoned".to_string())?
+        .books
+        .clone();
+    let nix_managed_config: bool = config::is_nix_managed(&cfg.data_dir);
 
-    let filtered = if let Some(_f) = filters {
-        // To-Do filter_books
-        // filter_books(books, &f)
-        books.clone()
-    } else {
-        books.clone()
-    };
+    Ok(LibraryStatus {
+        config: cfg,
+        nix_managed_config,
+        books,
+    })
+}
 
-    Ok(filtered)
+#[tauri::command]
+pub async fn open_library(
+    state: State<'_, AppState>,
+    folder_path: PathBuf,
+) -> Result<LibraryStatus, String> {
+    let cfg: Config =
+        config::load_config(&folder_path).map_err(|e| e.to_string())?;
+    let store: MetadataStore =
+        MetadataStore::load(&folder_path).map_err(|e| e.to_string())?;
+    let nix_managed_config: bool = config::is_nix_managed(&folder_path);
+    let books: Vec<Book> = store.books.clone();
+
+    *state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())? = cfg.clone();
+    *state
+        .metadata
+        .lock()
+        .map_err(|_| "Metadata lock poisoned".to_string())? = store;
+
+    Ok(LibraryStatus {
+        config: cfg,
+        nix_managed_config,
+        books,
+    })
+}
+
+#[tauri::command]
+pub async fn save_config(
+    state: State<'_, AppState>,
+    mut new_config: Config,
+) -> Result<Config, String> {
+    let mut cfg_guard: MutexGuard<'_, Config> = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+
+    new_config.data_dir = cfg_guard.data_dir.clone();
+
+    config::save_config(&new_config).map_err(|e| e.to_string())?;
+
+    *cfg_guard = new_config.clone();
+
+    Ok(new_config)
+}
+
+#[tauri::command]
+pub async fn preview_metadata(
+    state: State<'_, AppState>,
+    file_path: PathBuf,
+) -> Result<Option<ExtractedMetadata>, String> {
+    if !(|auto_extract: bool| -> bool { auto_extract })(
+        state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?
+            .auto_extract_metadata,
+    ) {
+        return Ok(None);
+    }
+
+    extract_metadata(&file_path)
+        .map(Some)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -50,118 +129,199 @@ pub async fn add_book(
     state: State<'_, AppState>,
     payload: AddBookPayload,
 ) -> Result<Book, String> {
-    let data_dir: PathBuf = state.config.lock().unwrap().data_dir.clone();
-    let mut metadata: MutexGuard<'_, MetadataStore> =
-        state.metadata.lock().unwrap();
+    let data_dir: PathBuf = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .data_dir
+        .clone();
 
-    let hash_id: String =
-        compute_hash(&payload.file_path).map_err(|e| e.to_string())?;
+    let ext: &str = payload
+        .file_path
+        .extension()
+        .and_then(|e: &OsStr| e.to_str())
+        .ok_or("Missing file extension")?;
+    let file_type: FileType =
+        FileType::from_ext(ext).ok_or("Unsupported file type")?;
 
-    let (ext_title, ext_authors, ext_year, pages, file_type): (
-        String,
-        Vec<String>,
-        Option<i32>,
-        Option<u32>,
-        FileType,
-    ) = extract_metadata(&payload.file_path).map_err(|e| e.to_string())?;
+    let id: String = compute_book_id(&payload.title, &payload.authors);
+    let book_file: String = format!("{id}.{}", file_type.ext());
 
-    let ext_str: &str = match file_type {
-        | FileType::Pdf => "pdf",
-        | FileType::Epub => "epub",
-        | FileType::Mobi => "mobi",
+    let books_dir: PathBuf = data_dir.join("books");
+
+    std::fs::create_dir_all(&books_dir).map_err(|e| e.to_string())?;
+    std::fs::copy(&payload.file_path, books_dir.join(&book_file))
+        .map_err(|e| e.to_string())?;
+
+    let cover_file: Option<String> =
+        if let Some(src_cover) = payload.cover_source_path {
+            let covers_dir: PathBuf = data_dir.join("covers");
+
+            std::fs::create_dir_all(&covers_dir).map_err(|e| e.to_string())?;
+
+            let cover_ext: &str = src_cover
+                .extension()
+                .and_then(|e: &OsStr| e.to_str())
+                .unwrap_or("jpg");
+
+            let name: String = format!("{id}.{cover_ext}");
+
+            std::fs::copy(&src_cover, covers_dir.join(&name))
+                .map_err(|e| e.to_string())?;
+
+            Some(name)
+        } else {
+            None
+        };
+
+    let book: Book = Book {
+        id,
+        title: payload.title,
+        authors: payload.authors,
+        contributors: payload.contributors,
+        genres: payload.genres,
+        language: payload.language,
+        year: payload.year,
+        pages: payload.pages,
+        cover_file,
+        book_file,
+        file_type,
+        book_type: payload.book_type,
+        read: false,
+        progress: Progress::default(),
+        pdf_dark_mode: PdfDarkMode::Default,
+        academic_meta: payload.academic_meta,
     };
 
-    let target_filename: String = format!("{}.{}", hash_id, ext_str);
-    let target_path: PathBuf = data_dir.join("books").join(&target_filename);
+    let mut store: MutexGuard<'_, MetadataStore> = state
+        .metadata
+        .lock()
+        .map_err(|_| "Metadata lock poisoned".to_string())?;
 
-    std::fs::create_dir_all(data_dir.join("books"))
-        .map_err(|e: Error| e.to_string())?;
-    std::fs::copy(&payload.file_path, &target_path)
-        .map_err(|e: Error| e.to_string())?;
-
-    let title: String = payload.title.unwrap_or(ext_title);
-    let authors: Vec<String> = payload.authors.unwrap_or(ext_authors);
-    let year: Option<i32> = payload.year.or(ext_year);
-    let genres: Vec<String> = payload.genres.unwrap_or_default();
-    let language: String = payload.language.unwrap_or_else(|| "en".to_string());
-
-    let book = Book::new(
-        hash_id,
-        target_path,
-        file_type,
-        title,
-        authors,
-        genres,
-        language,
-        year,
-        pages,
-        payload.book_type,
-        payload.academic_meta,
-    );
-
-    metadata.add_book(book.clone());
-    metadata.save(&data_dir).map_err(|e| e.to_string())?;
+    store.upsert_book(book.clone());
+    store.save(&data_dir).map_err(|e| e.to_string())?;
 
     Ok(book)
 }
 
-/*
+#[tauri::command]
 pub async fn update_book(
     state: State<'_, AppState>,
     id: String,
     payload: UpdateBookPayload,
-) -> Result<(), String> {
-    //
+) -> Result<Book, String> {
+    let data_dir: PathBuf = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .data_dir
+        .clone();
+
+    let mut store: MutexGuard<'_, MetadataStore> = state
+        .metadata
+        .lock()
+        .map_err(|_| "Metadata lock poisoned".to_string())?;
+
+    let book: &mut Book = store
+        .find_book_mut(&id)
+        .ok_or_else(|| format!("Book not found: {id}"))?;
+
+    if let Some(title) = payload.title {
+        book.title = title;
+    }
+    if let Some(authors) = payload.authors {
+        book.authors = authors;
+    }
+    if let Some(contributors) = payload.contributors {
+        book.contributors = contributors;
+    }
+    if let Some(genres) = payload.genres {
+        book.genres = genres;
+    }
+    if let Some(language) = payload.language {
+        book.language = language;
+    }
+    if payload.year.is_some() {
+        book.year = payload.year;
+    }
+    if payload.pages.is_some() {
+        book.pages = payload.pages;
+    }
+    if let Some(book_type) = payload.book_type {
+        book.book_type = book_type;
+    }
+    if payload.academic_meta.is_some() {
+        book.academic_meta = payload.academic_meta;
+    }
+    if let Some(read) = payload.read {
+        book.read = read;
+    }
+    if let Some(progress) = payload.progress {
+        book.progress = progress;
+    }
+
+    let updated: Book = book.clone();
+
+    store.save(&data_dir).map_err(|e| e.to_string())?;
+
+    Ok(updated)
 }
-*/
 
 #[tauri::command]
 pub async fn delete_book(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
-    let config = state.config.lock().unwrap();
-    let data_dir = &config.data_dir;
-    let mut metadata = state.metadata.lock().unwrap();
+    let data_dir: PathBuf = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .data_dir
+        .clone();
 
-    if let Some(book) = metadata.remove_books(&id) {
-        // Remove files
-        let book_path = data_dir
-            .join("books")
-            .join(book.file_path.file_name().unwrap());
-        let _ = std::fs::remove_file(book_path);
-        if let Some(cover) = book.cover_path {
-            let _ = std::fs::remove_file(
-                data_dir.join("covers").join(cover.file_name().unwrap()),
-            );
-        }
-        metadata.save(data_dir).map_err(|e| e.to_string())?;
-        Ok(())
-    } else {
-        Err("Book not found".to_string())
+    let mut store: MutexGuard<'_, MetadataStore> = state
+        .metadata
+        .lock()
+        .map_err(|_| "Metadata lock poisoned".to_string())?;
+
+    let book: Book = store
+        .remove_book(&id)
+        .ok_or_else(|| format!("Book not found: {id}"))?;
+
+    let _ = std::fs::remove_file(data_dir.join("books").join(&book.book_file));
+
+    if let Some(cover) = book.cover_file {
+        let _ = std::fs::remove_file(data_dir.join("covers").join(cover));
     }
+    let _ = std::fs::remove_file(notes::notes_file_path(&data_dir, &id));
+
+    store.save(&data_dir).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub async fn add_note(
+pub async fn read_book_bytes(
     state: State<'_, AppState>,
-    book_id: String,
-    page: u32,
-    text: String,
-    color: HighlightColor,
-) -> Result<Note, String> {
-    let config = state.config.lock().unwrap();
-    let data_dir = &config.data_dir;
-    let mut metadata = state.metadata.lock().unwrap();
+    id: String,
+) -> Result<Response, String> {
+    let data_dir: PathBuf = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .data_dir
+        .clone();
 
-    if let Some(book) = metadata.find_book_mut(&book_id) {
-        let note = Note::new(page, text, color);
-        book.notes.push(note.clone());
-        metadata.save(data_dir).map_err(|e| e.to_string())?;
-        Ok(note)
-    } else {
-        Err("Book not found".to_string())
-    }
+    let book_file: String = state
+        .metadata
+        .lock()
+        .map_err(|_| "Metadata lock poisoned".to_string())?
+        .find_book(&id)
+        .map(|b: &Book| b.book_file.clone())
+        .ok_or_else(|| format!("Book not found: {id}"))?;
+
+    let bytes: Vec<u8> = std::fs::read(data_dir.join("books").join(book_file))
+        .map_err(|e| e.to_string())?;
+
+    Ok(Response::new(bytes))
 }
 
 #[tauri::command]
@@ -169,43 +329,180 @@ pub async fn update_progress(
     state: State<'_, AppState>,
     book_id: String,
     page: u32,
-) -> Result<(), String> {
-    let config = state.config.lock().unwrap();
-    let data_dir = &config.data_dir;
-    let mut metadata = state.metadata.lock().unwrap();
+) -> Result<Progress, String> {
+    let data_dir: PathBuf = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .data_dir
+        .clone();
 
-    if let Some(book) = metadata.find_book_mut(&book_id) {
-        let total_pages = book.pages.unwrap_or(1);
-        book.progress.page = page;
-        book.progress.percentage = if total_pages > 0 {
-            (page as f32) / (total_pages as f32)
-        } else {
-            0.0
-        };
-        book.progress.updated_at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        metadata.save(data_dir).map_err(|e| e.to_string())?;
-        Ok(())
-    } else {
-        Err("Book not found".to_string())
-    }
+    let mut store: MutexGuard<'_, MetadataStore> = state
+        .metadata
+        .lock()
+        .map_err(|_| "Metadata lock poisoned".to_string())?;
+
+    let book: &mut Book = store
+        .find_book_mut(&book_id)
+        .ok_or_else(|| format!("Book not found: {book_id}"))?;
+
+    let updated: Book = with_progress(book, page, unix_now());
+
+    let progress: Progress = updated.progress.clone();
+
+    *book = updated;
+    store.save(&data_dir).map_err(|e| e.to_string())?;
+    Ok(progress)
 }
 
 #[tauri::command]
-pub async fn get_config(state: State<'_, AppState>) -> Result<Config, String> {
-    let config = state.config.lock().unwrap();
-    Ok(config.clone())
-}
-
-#[tauri::command]
-pub async fn update_config(
+pub async fn set_pdf_dark_mode(
     state: State<'_, AppState>,
-    new_config: Config,
+    book_id: String,
+    mode: PdfDarkMode,
 ) -> Result<(), String> {
-    let mut config = state.config.lock().unwrap();
-    *config = new_config;
-    config.save().map_err(|e| e.to_string())?;
-    Ok(())
+    let data_dir: PathBuf = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .data_dir
+        .clone();
+
+    let mut store: MutexGuard<'_, MetadataStore> = state
+        .metadata
+        .lock()
+        .map_err(|_| "Metadata lock poisoned".to_string())?;
+
+    let book: &mut Book = store
+        .find_book_mut(&book_id)
+        .ok_or_else(|| format!("Book not found: {book_id}"))?;
+
+    book.pdf_dark_mode = mode;
+    store.save(&data_dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_notes(
+    state: State<'_, AppState>,
+    book_id: String,
+) -> Result<Vec<Note>, String> {
+    let data_dir: PathBuf = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .data_dir
+        .clone();
+
+    notes::load_notes(&data_dir, &book_id)
+        .map(|nf: NoteFile| nf.notes)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn add_note(
+    state: State<'_, AppState>,
+    book_id: String,
+    page: u32,
+    quote: Option<String>,
+    text: String,
+    color: HighlightColor,
+    rects: Vec<HighlightRect>,
+) -> Result<Note, String> {
+    let data_dir: PathBuf = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .data_dir
+        .clone();
+    let mut note_file: NoteFile =
+        notes::load_notes(&data_dir, &book_id).map_err(|e| e.to_string())?;
+    let note: Note = notes::make_note(
+        uuid::Uuid::new_v4().to_string(),
+        page,
+        quote,
+        text,
+        color,
+        rects,
+        unix_now(),
+    );
+
+    note_file.notes.push(note.clone());
+    notes::save_notes(&data_dir, &note_file).map_err(|e| e.to_string())?;
+
+    Ok(note)
+}
+
+#[tauri::command]
+pub async fn delete_note(
+    state: State<'_, AppState>,
+    book_id: String,
+    note_id: String,
+) -> Result<(), String> {
+    let data_dir: PathBuf = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .data_dir
+        .clone();
+
+    let mut note_file: NoteFile =
+        notes::load_notes(&data_dir, &book_id).map_err(|e| e.to_string())?;
+
+    note_file.notes.retain(|n| n.id != note_id);
+    notes::save_notes(&data_dir, &note_file).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn generate_citation(
+    state: State<'_, AppState>,
+    book_id: String,
+    format: CitationFormat,
+) -> Result<String, String> {
+    let store: MutexGuard<'_, MetadataStore> = state.metadata.lock().map_err(
+        |_: PoisonError<MutexGuard<'_, MetadataStore>>| {
+            "Metadata lock poisoned".to_string()
+        },
+    )?;
+
+    let book: &Book = store
+        .find_book(&book_id)
+        .ok_or_else(|| format!("Book not found: {book_id}"))?;
+
+    Ok(format_citation(book, format))
+}
+
+#[tauri::command]
+pub async fn save_book_cover(
+    state: State<'_, AppState>,
+    book_id: String,
+    bytes: Vec<u8>,
+) -> Result<String, String> {
+    let data_dir: PathBuf = state
+        .config
+        .lock()
+        .map_err(|_: PoisonError<MutexGuard<'_, Config>>| {
+            "Config lock poisoned".to_string()
+        })?
+        .data_dir
+        .clone();
+
+    let covers_dir: PathBuf = data_dir.join("covers");
+    std::fs::create_dir_all(&covers_dir).map_err(|e| e.to_string())?;
+
+    let cover_name: String = format!("{book_id}.jpg");
+    std::fs::write(covers_dir.join(&cover_name), bytes)
+        .map_err(|e| e.to_string())?;
+
+    let mut store: MutexGuard<'_, MetadataStore> = state
+        .metadata
+        .lock()
+        .map_err(|_| "Metadata lock poisoned".to_string())?;
+    let book: &mut Book = store
+        .find_book_mut(&book_id)
+        .ok_or_else(|| format!("Book not found: {book_id}"))?;
+
+    book.cover_file = Some(cover_name.clone());
+    store.save(&data_dir).map_err(|e| e.to_string())?;
+
+    Ok(cover_name)
 }

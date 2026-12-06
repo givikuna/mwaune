@@ -1,50 +1,44 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct Config {
-    pub theme: Theme,
-    pub custom_genres: Vec<String>,
-    pub calm_mode_default: bool,
-    #[serde(default = "default_data_dir")]
-    pub data_dir: PathBuf,
-}
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Theme {
     Gruvbox,
+    Adwaita,
+    CatppuccinLatte,
+    CatppuccinFrappe,
+    CatppuccinMacchiato,
+    CatppuccinMocha,
     Nordic,
+    TokyoNight,
 }
 
-impl Config {
-    pub fn load() -> Result<Self> {
-        let config_path: PathBuf = Self::get_config_path()?;
-        if config_path.exists() {
-            let content = std::fs::read_to_string(&config_path)?;
-            Ok(serde_json::from_str(&content)?)
-        } else {
-            Ok(Self::default())
-        }
-    }
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Config {
+    #[serde(default = "default_theme")]
+    pub theme: Theme,
+    #[serde(default)]
+    pub custom_genres: Vec<String>,
+    #[serde(default)]
+    pub custom_types: Vec<String>,
+    #[serde(default)]
+    pub calm_mode_default: bool,
+    #[serde(default)]
+    pub auto_extract_metadata: bool,
+    #[serde(default = "default_data_dir")]
+    pub data_dir: PathBuf,
+}
 
-    pub fn save(&self) -> Result<()> {
-        std::fs::write(
-            Self::get_config_path()?,
-            serde_json::to_string_pretty(self)?,
-        )?;
-        Ok(())
-    }
-
-    pub fn get_config_path() -> Result<PathBuf> {
-        let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("Home directory not found"))?;
-        Ok(home.join(".mwaune/config.json"))
-    }
+fn default_theme() -> Theme {
+    Theme::Gruvbox
 }
 
 fn default_data_dir() -> PathBuf {
-    dirs::home_dir().unwrap().join(".mwaune")
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".mwaune")
 }
 
 impl Default for Config {
@@ -52,8 +46,54 @@ impl Default for Config {
         Self {
             theme: Theme::Gruvbox,
             custom_genres: Vec::new(),
+            custom_types: Vec::new(),
             calm_mode_default: false,
+            auto_extract_metadata: false,
             data_dir: default_data_dir(),
         }
     }
+}
+
+pub fn parse_config(raw: &str) -> Result<Config> {
+    Ok(serde_json::from_str(raw)?)
+}
+
+pub fn library_config_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("config.json")
+}
+
+pub fn load_config(data_dir: &Path) -> Result<Config> {
+    let path = library_config_path(data_dir);
+
+    if path.exists() {
+        let raw = std::fs::read_to_string(&path)?;
+        let mut cfg = parse_config(&raw)?;
+        cfg.data_dir = data_dir.to_path_buf();
+        Ok(cfg)
+    } else {
+        Ok(Config {
+            data_dir: data_dir.to_path_buf(),
+            ..Config::default()
+        })
+    }
+}
+
+pub fn is_nix_managed(data_dir: &Path) -> bool {
+    std::fs::symlink_metadata(&library_config_path(data_dir))
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+pub fn save_config(cfg: &Config) -> Result<()> {
+    if is_nix_managed(&cfg.data_dir) {
+        anyhow::bail!("config.json is managed via symlink (Nix). Edit your Nix configuration instead.");
+    }
+
+    std::fs::create_dir_all(&cfg.data_dir)?;
+
+    let path = library_config_path(&cfg.data_dir);
+
+    std::fs::write(path, serde_json::to_string_pretty(cfg)?)?;
+
+    Ok(())
 }

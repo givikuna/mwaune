@@ -1,0 +1,112 @@
+:root,
+[data-theme="gruvbox"] {
+    --bg: #282828;
+    --bg-alt: #1d2021;
+    --bg-elev: #3c3836;
+    --fg: #ebdbb2;
+    --fg-muted: #a89984;
+    --accent: #d79921;
+    --accent-2: #98971a;
+    --info: #458588;
+    --danger: #cc241d;
+    --border: #504945;
+    --pdf-themed-filter: invert(0.88) hue-rotate(180deg) sepia(0.22) contrast(0.92);
+}
+
+[data-theme="adwaita"] {
+    --bg: #242424;
+    --bg-alt: #1e1e1e;
+    --bg-elev: #303030;
+    --fg: #ffffff;
+    --fg-muted: #9a9996;
+    --accent: #3584e4;
+    --accent-2: #33d17a;
+    --info: #62a0ea;
+    --danger: #e01b24;
+    --border: #424242;
+    --pdf-themed-filter: invert(0.87) hue-rotate(180deg) contrast(0.95);
+}
+
+[data-theme="catppuccin-latte"] {
+    --bg: #eff1f5;
+    --bg-alt: #e6e9ef;
+    --bg-elev: #ccd0da;
+    --fg: #4c4f69;
+    --fg-muted: #6c6f85;
+    --accent: #8839ef;
+    --accent-2: #40a02b;
+    --info: #1e66f5;
+    --danger: #d20f39;
+    --border: #bcc0cc;
+    --pdf-themed-filter: sepia(0.08) contrast(0.96);
+}
+
+[data-theme="catppuccin-frappe"] {
+    --bg: #303446;
+    --bg-alt: #292c3c;
+    --bg-elev: #414559;
+    --fg: #c6d0f5;
+    --fg-muted: #a5adce;
+    --accent: #ca9ee6;
+    --accent-2: #a6d189;
+    --info: #8caaee;
+    --danger: #e78284;
+    --border: #51576d;
+    --pdf-themed-filter: invert(0.84) hue-rotate(190deg) saturate(0.85) contrast(0.9);
+}
+
+[data-theme="catppuccin-macchiato"] {
+    --bg: #24273a;
+    --bg-alt: #1e2030;
+    --bg-elev: #363a4f;
+    --fg: #cad3f5;
+    --fg-muted: #a5adcb;
+    --accent: #c6a0f6;
+    --accent-2: #a6da95;
+    --info: #8aadf4;
+    --danger: #ed8796;
+    --border: #494d64;
+    --pdf-themed-filter: invert(0.86) hue-rotate(195deg) saturate(0.85) contrast(0.92);
+}
+
+[data-theme="catppuccin-mocha"] {
+    --bg: #1e1e2e;
+    --bg-alt: #181825;
+    --bg-elev: #313244;
+    --fg: #cdd6f4;
+    --fg-muted: #a6adc8;
+    --accent: #cba6f7;
+    --accent-2: #a6e3a1;
+    --info: #89b4fa;
+    --danger: #f38ba8;
+    --border: #45475a;
+    --pdf-themed-filter: invert(0.88) hue-rotate(195deg) saturate(0.82) contrast(0.92);
+}
+
+[data-theme="nordic"] {
+    --bg: #2e3440;
+    --bg-alt: #242933;
+    --bg-elev: #3b4252;
+    --fg: #eceff4;
+    --fg-muted: #d8dee9;
+    --accent: #88c0d0;
+    --accent-2: #a3be8c;
+    --info: #81a1c1;
+    --danger: #bf616a;
+    --border: #4c566a;
+    --pdf-themed-filter: invert(0.85) hue-rotate(185deg) saturate(0.75) contrast(0.92);
+}
+
+[data-theme="tokyo-night"] {
+    --bg: #1a1b26;
+    --bg-alt: #16161e;
+    --bg-elev: #24283b;
+    --fg: #c0caf5;
+    --fg-muted: #9aa5ce;
+    --accent: #7aa2f7;
+    --accent-2: #9ece6a;
+    --info: #7dcfff;
+    --danger: #f7768e;
+    --border: #414868;
+    --pdf-themed-filter: invert(0.89) hue-rotate(195deg) saturate(0.9) contrast(0.93);
+}

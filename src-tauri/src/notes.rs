@@ -1,6 +1,8 @@
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Serialize, Deserialize, Clone, Copy)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum HighlightColor {
     Yellow,
@@ -12,28 +14,79 @@ pub enum HighlightColor {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct HighlightRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Note {
     pub id: String,
     pub page: u32,
+    pub quote: Option<String>,
     pub text: String,
     pub color: HighlightColor,
+    #[serde(default)]
+    pub rects: Vec<HighlightRect>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
-impl Note {
-    pub fn new(page: u32, text: String, color: HighlightColor) -> Self {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        Self {
-            id: uuid::Uuid::new_v4().to_string(),
-            page,
-            text,
-            color,
-            created_at: now,
-            updated_at: now,
-        }
+#[derive(Debug, Serialize, Deserialize, Default, Clone)]
+pub struct NoteFile {
+    pub book_id: String,
+    pub notes: Vec<Note>,
+}
+
+pub fn make_note(
+    id: String,
+    page: u32,
+    quote: Option<String>,
+    text: String,
+    color: HighlightColor,
+    rects: Vec<HighlightRect>,
+    now_unix: i64,
+) -> Note {
+    Note {
+        id,
+        page,
+        quote,
+        text,
+        color,
+        rects,
+        created_at: now_unix,
+        updated_at: now_unix,
     }
+}
+
+pub fn notes_file_path(data_dir: &Path, book_id: &str) -> PathBuf {
+    data_dir.join("notes").join(format!("{book_id}.json"))
+}
+
+pub fn load_notes(data_dir: &Path, book_id: &str) -> Result<NoteFile> {
+    let path = notes_file_path(data_dir, book_id);
+
+    if path.exists() {
+        let raw = std::fs::read_to_string(path)?;
+        Ok(serde_json::from_str(&raw)?)
+    } else {
+        Ok(NoteFile {
+            book_id: book_id.to_string(),
+            notes: Vec::new(),
+        })
+    }
+}
+
+pub fn save_notes(data_dir: &Path, note_file: &NoteFile) -> Result<()> {
+    let dir = data_dir.join("notes");
+
+    std::fs::create_dir_all(&dir)?;
+
+    let path = notes_file_path(data_dir, &note_file.book_id);
+
+    std::fs::write(path, serde_json::to_string_pretty(note_file)?)?;
+
+    Ok(())
 }

@@ -1,0 +1,14 @@
+{
+    "ext": {
+        "png": {
+            "ignore": true
+        }
+    },
+    "profiles": {
+        "fmt": {
+            "includeOnly": {
+                "files": ["./package.json", "./.prettierrc"]
+            }
+        }
+    }
+}
