@@ -23,17 +23,17 @@ fn bibtex_key(book: &Book) -> String {
     let surname: String = book
         .authors
         .first()
-        .and_then(|a: &String| a.split_whitespace().last())
+        .and_then(|a: &String| -> Option<&str> { a.split_whitespace().last() })
         .unwrap_or("anon")
         .chars()
-        .filter(|c: &char| c.is_ascii_alphanumeric())
+        .filter(|c: &char| -> bool { c.is_ascii_alphanumeric() })
         .collect::<String>()
         .to_lowercase();
 
     let year: String = book
         .year
-        .map(|y: i32| y.to_string())
-        .unwrap_or_else(|| "nd".into());
+        .map(|y: i32| -> String { y.to_string() })
+        .unwrap_or_else(|| -> String { "nd".into() });
 
     format!(
         "{surname}{year}_{}",
@@ -96,26 +96,26 @@ fn to_apa(book: &Book) -> String {
 
     let year: String = book
         .year
-        .map(|y| y.to_string())
-        .unwrap_or_else(|| "n.d.".into());
+        .map(|y: i32| -> String { y.to_string() })
+        .unwrap_or_else(|| -> String { "n.d.".into() });
 
     let venue: String = book
         .academic_meta
         .as_ref()
-        .and_then(|m: &AcademicMetadata| {
+        .and_then(|m: &AcademicMetadata| -> Option<&String> {
             m.journal
                 .as_ref()
                 .or(m.publisher.as_ref())
                 .or(m.institution.as_ref())
         })
-        .map(|v: &String| format!(" {v}."))
+        .map(|v: &String| -> String { format!(" {v}.") })
         .unwrap_or_default();
 
     let doi: String = book
         .academic_meta
         .as_ref()
-        .and_then(|m: &AcademicMetadata| m.doi.as_ref())
-        .map(|d: &String| format!(" https://doi.org/{d}"))
+        .and_then(|m: &AcademicMetadata| -> Option<&String> { m.doi.as_ref() })
+        .map(|d: &String| -> String { format!(" https://doi.org/{d}") })
         .unwrap_or_default();
 
     format!(
@@ -131,15 +131,18 @@ fn to_mla(book: &Book) -> String {
         book.authors.join(", ")
     };
 
-    let year: String = book.year.map(|y| format!(", {y}")).unwrap_or_default();
+    let year: String = book
+        .year
+        .map(|y: i32| -> String { format!(", {y}") })
+        .unwrap_or_default();
 
     let pub_name: String = book
         .academic_meta
         .as_ref()
-        .and_then(|m: &AcademicMetadata| {
+        .and_then(|m: &AcademicMetadata| -> Option<&String> {
             m.publisher.as_ref().or(m.journal.as_ref())
         })
-        .map(|p: &String| format!(" {p}"))
+        .map(|p: &String| -> String { format!(" {p}") })
         .unwrap_or_default();
 
     format!(
@@ -158,6 +161,8 @@ fn to_chicago(book: &Book) -> String {
     format!(
         "{authors}. {}{}.",
         book.title,
-        book.year.map(|y| format!(" ({y})")).unwrap_or_default()
+        book.year
+            .map(|y: i32| -> String { format!(" ({y})") })
+            .unwrap_or_default()
     )
 }

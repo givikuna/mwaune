@@ -1,6 +1,9 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{
+    fs::Metadata,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -96,24 +99,25 @@ pub fn library_config_path(data_dir: &Path) -> PathBuf {
 }
 
 pub fn load_config(data_dir: &Path) -> Result<Config> {
-    let path = library_config_path(data_dir);
+    (|path: PathBuf| -> Result<Config> {
+        if path.exists() {
+            let mut cfg = parse_config(&std::fs::read_to_string(&path)?)?;
 
-    if path.exists() {
-        let raw = std::fs::read_to_string(&path)?;
-        let mut cfg = parse_config(&raw)?;
-        cfg.data_dir = data_dir.to_path_buf();
-        Ok(cfg)
-    } else {
-        Ok(Config {
-            data_dir: data_dir.to_path_buf(),
-            ..Config::default()
-        })
-    }
+            cfg.data_dir = data_dir.to_path_buf();
+
+            Ok(cfg)
+        } else {
+            Ok(Config {
+                data_dir: data_dir.to_path_buf(),
+                ..Config::default()
+            })
+        }
+    })(library_config_path(data_dir))
 }
 
 pub fn is_nix_managed(data_dir: &Path) -> bool {
     std::fs::symlink_metadata(&library_config_path(data_dir))
-        .map(|m| m.file_type().is_symlink())
+        .map(|m: Metadata| -> bool { m.file_type().is_symlink() })
         .unwrap_or(false)
 }
 

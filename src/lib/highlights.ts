@@ -24,7 +24,8 @@ export const HIGHLIGHT_STYLES: Readonly<
     red:    { fill: "rgba(232, 106, 98, 0.30)", border: "#e86a62" },
 };
 
-const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
+const clamp01: (v: number) => number = (v: number): number =>
+    Math.max(0, Math.min(1, v));
 
 export const normalizeClientRects = (
     clientRects: readonly RectLike[],
@@ -34,14 +35,19 @@ export const normalizeClientRects = (
 
     return clientRects
         .map((r): HighlightRect => {
-            const x1 = clamp01((r.left - pageRect.left) / pageRect.width);
-            const y1 = clamp01((r.top - pageRect.top) / pageRect.height);
-            const x2 = clamp01(
+            const x1: number = clamp01(
+                (r.left - pageRect.left) / pageRect.width,
+            );
+            const y1: number = clamp01(
+                (r.top - pageRect.top) / pageRect.height,
+            );
+            const x2: number = clamp01(
                 (r.left + r.width - pageRect.left) / pageRect.width,
             );
-            const y2 = clamp01(
+            const y2: number = clamp01(
                 (r.top + r.height - pageRect.top) / pageRect.height,
             );
+
             return {
                 x:      x1,
                 y:      y1,
@@ -55,28 +61,31 @@ export const normalizeClientRects = (
 export const mergeLineRects = (
     rects: readonly HighlightRect[],
 ): readonly HighlightRect[] => {
-    const sorted = [...rects].sort((a, b) =>
+    const sorted: ReadonlyArray<HighlightRect> = [...rects].sort((a, b) =>
         Math.abs(a.y - b.y) > 0.004 ? a.y - b.y : a.x - b.x,
     );
 
     return sorted.reduce<readonly HighlightRect[]>((acc, cur) => {
-        const prev = acc[acc.length - 1];
+        const prev: HighlightRect | undefined = acc[acc.length - 1];
         if (!prev) return [cur];
 
-        const prevBottom = prev.y + prev.height;
-        const curBottom = cur.y + cur.height;
-        const vOverlap =
+        const prevBottom: number = prev.y + prev.height;
+        const curBottom: number = cur.y + cur.height;
+        const vOverlap: number =
             Math.min(prevBottom, curBottom) - Math.max(prev.y, cur.y);
-        const minH = Math.min(prev.height, cur.height);
-        const sameLine = minH > 0 && vOverlap / minH >= 0.55;
-        const closeHoriz = cur.x <= prev.x + prev.width + 0.012;
+        const minH: number = Math.min(prev.height, cur.height);
+        const sameLine: boolean = minH > 0 && vOverlap / minH >= 0.55;
+        const closeHoriz: boolean = cur.x <= prev.x + prev.width + 0.012;
 
         if (!sameLine || !closeHoriz) return [...acc, cur];
 
-        const mergedX = Math.min(prev.x, cur.x);
-        const mergedY = Math.min(prev.y, cur.y);
-        const mergedRight = Math.max(prev.x + prev.width, cur.x + cur.width);
-        const mergedBottom = Math.max(prevBottom, curBottom);
+        const mergedX: number = Math.min(prev.x, cur.x);
+        const mergedY: number = Math.min(prev.y, cur.y);
+        const mergedRight: number = Math.max(
+            prev.x + prev.width,
+            cur.x + cur.width,
+        );
+        const mergedBottom: number = Math.max(prevBottom, curBottom);
 
         return [
             ...acc.slice(0, -1),
@@ -90,17 +99,27 @@ export const mergeLineRects = (
     }, []);
 };
 
-export const notesForPage = (
+export const notesForPage: (
+    notes: readonly Note[],
+    page: number,
+) => readonly Note[] = (
     notes: readonly Note[],
     page: number,
 ): readonly Note[] => notes.filter((n) => n.page === page);
 
-export const sortNotesByPage = (notes: readonly Note[]): readonly Note[] =>
+export const sortNotesByPage: (notes: readonly Note[]) => readonly Note[] = (
+    notes: readonly Note[],
+): readonly Note[] =>
     [...notes].sort((a, b) =>
         a.page !== b.page ? a.page - b.page : a.created_at - b.created_at,
     );
 
-export const findNoteAtPoint = (
+export const findNoteAtPoint: (
+    notes: readonly Note[],
+    page: number,
+    nx: number,
+    ny: number,
+) => O.Option<Note> = (
     notes: readonly Note[],
     page: number,
     nx: number,
@@ -109,9 +128,9 @@ export const findNoteAtPoint = (
     const hit = notesForPage(notes, page)
         .slice()
         .reverse()
-        .find((note) =>
+        .find((note: Note): boolean =>
             note.rects.some(
-                (r) =>
+                (r: HighlightRect) =>
                     nx >= r.x
                     && nx <= r.x + r.width
                     && ny >= r.y

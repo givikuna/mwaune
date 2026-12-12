@@ -24,10 +24,12 @@ impl MetadataStore {
 
     pub fn save(&self, data_dir: &Path) -> Result<()> {
         std::fs::create_dir_all(data_dir)?;
+
         std::fs::write(
             data_dir.join("metadata.json"),
             serde_json::to_string_pretty(self)?,
         )?;
+
         Ok(())
     }
 

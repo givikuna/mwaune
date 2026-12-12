@@ -50,7 +50,8 @@
         "TAURI",
         "thiserror",
         "Vite",
-        "webkitgtk"
+        "webkitgtk",
+        "xlink"
     ],
     "rust-analyzer.server.path": "rust-analyzer",
     "editor.defaultFormatter": "esbenp.prettier-vscode",

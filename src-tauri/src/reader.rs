@@ -62,8 +62,9 @@ fn resolve_epub_asset_path(chapter_path: &Path, href: &str) -> PathBuf {
         return normalize_zip_path(Path::new(stripped));
     }
 
-    let base_dir: &Path =
-        chapter_path.parent().unwrap_or_else(|| Path::new(""));
+    let base_dir: &Path = chapter_path
+        .parent()
+        .unwrap_or_else(|| -> &Path { Path::new("") });
     normalize_zip_path(&base_dir.join(clean_href))
 }
 
@@ -89,6 +90,7 @@ fn extract_heading_title(raw_html: &str, fallback_index: u32) -> String {
 pub fn sanitize_chapter_html(raw_html: &str) -> String {
     let body_re: Regex = Regex::new(r"(?is)<body\b[^>]*>(.*?)</body>")
         .expect("valid body regex");
+
     let extracted: String = body_re
         .captures(raw_html)
         .and_then(|c: Captures| c.get(1))
@@ -127,12 +129,10 @@ fn inline_epub_images(
     chapter_path: &Path,
     html: &str,
 ) -> String {
-    let img_re: Regex = Regex::new(
+    Regex::new(
         r#"(?i)(<(?:img|image)\b[^>]*?\b(?:src|xlink:href|href)\s*=\s*["'])([^"']+)(["'])"#,
     )
-    .expect("valid img regex");
-
-    img_re
+    .expect("valid img regex")
         .replace_all(html, |caps: &Captures| {
             let prefix: &str = caps.get(1).map(|m| m.as_str()).unwrap_or("");
             let href: &str = caps.get(2).map(|m| m.as_str()).unwrap_or("");
@@ -221,7 +221,7 @@ fn extract_mobi_chapters(path: &Path) -> Result<Vec<BookChapter>> {
     let chapters: Vec<BookChapter> = parts
         .into_iter()
         .enumerate()
-        .map(|(i, section): (usize, &str)| {
+        .map(|(i, section): (usize, &str)| -> BookChapter {
             let idx: u32 = (i + 1) as u32;
             let title: String = extract_heading_title(section, idx);
             let html: String = sanitize_chapter_html(section);
@@ -232,7 +232,7 @@ fn extract_mobi_chapters(path: &Path) -> Result<Vec<BookChapter>> {
                 html,
             }
         })
-        .filter(|c: &BookChapter| !c.html.trim().is_empty())
+        .filter(|c: &BookChapter| -> bool { !c.html.trim().is_empty() })
         .collect();
 
     if chapters.is_empty() {

@@ -121,20 +121,20 @@ pub fn compute_book_id(title: &str, authors: &[String]) -> String {
 }
 
 pub fn with_progress(book: &Book, page: u32, now_unix: i64) -> Book {
-    let percentage: f32 = match book.pages {
-        | Some(total) if total > 0 => {
-            (page as f32 / total as f32).clamp(0.0, 1.0)
-        },
-        | _ => 0.0,
-    };
-
-    Book {
-        progress: Progress {
-            page,
-            percentage,
-            updated_at: now_unix,
-        },
-        read: book.read || percentage >= 0.99,
-        ..book.clone()
-    }
+    (|pct: f32| -> Book {
+        Book {
+            progress: Progress {
+                page,
+                percentage: pct,
+                updated_at: now_unix,
+            },
+            read: book.read || pct >= 0.99,
+            ..book.clone()
+        }
+    })(
+        book.pages
+            .filter(|&t: &u32| -> bool { t > 0 })
+            .map(|t: u32| -> f32 { (page as f32 / t as f32).clamp(0.0, 1.0) })
+            .unwrap_or(0.0),
+    )
 }
