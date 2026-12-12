@@ -40,6 +40,8 @@ pub fn run() {
             commands::save_config,
             commands::preview_metadata,
             commands::add_book,
+            commands::detect_file_pages,
+            commands::backfill_missing_pages,
             commands::update_book,
             commands::delete_book,
             commands::read_book_bytes,

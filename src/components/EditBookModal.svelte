@@ -11,15 +11,17 @@
     } from "../lib/utils";
     import AuthorListInput from "./AuthorListInput.svelte";
     import TuiSelect, { type SelectOption } from "./TuiSelect.svelte";
-    import type {
-        AcademicMetadata,
-        AppError,
-        Book,
-        BookType,
-        Config,
-        Contributor,
-        ContributorRole,
-        UpdateBookPayload,
+    import {
+        ALL_PUBLICATION_KINDS,
+        type AcademicMetadata,
+        type AppError,
+        type Book,
+        type BookType,
+        type Config,
+        type Contributor,
+        type ContributorRole,
+        type PublicationKind,
+        type UpdateBookPayload,
     } from "../lib/types";
 
     interface Props {
@@ -53,6 +55,14 @@
         { value: "__custom__", label: "+ custom type..." },
     ]);
 
+    const publicationKindOptions: readonly SelectOption[] = [
+        { value: "", label: "auto (from type / fields)" },
+        ...ALL_PUBLICATION_KINDS.map((kind: PublicationKind): SelectOption => ({
+            value: kind,
+            label: kind,
+        })),
+    ];
+
     const contributorRoleOptions: readonly SelectOption[] = [
         { value: "editor", label: "editor" },
         { value: "illustrator", label: "illustrator" },
@@ -62,6 +72,10 @@
 
     const optText: (v: O.Option<string>) => string = (
         v: O.Option<string>,
+    ): string => (O.isSome(v) ? v.value : "");
+
+    const optPubKind: (v: O.Option<PublicationKind>) => string = (
+        v: O.Option<PublicationKind>,
     ): string => (O.isSome(v) ? v.value : "");
 
     const initialMeta: AcademicMetadata | null = $derived(
@@ -92,7 +106,11 @@
             ? initialTypeStr
             : "__custom__",
     );
-    let customTypeDraft: string = $derived(isBuiltInType ? "" : initialTypeStr);
+    let customTypeDraft: string = $derived(
+        isBuiltInType || customTypes.includes(initialTypeStr)
+            ? ""
+            : initialTypeStr,
+    );
     let read: boolean = $derived(book.read);
 
     // O.none = keep existing cover; O.some(O.none) = remove cover; O.some(O.some(path)) = replace cover
@@ -103,28 +121,81 @@
     let contribName: string = $state<string>("");
     let contribRole: ContributorRole = $state<ContributorRole>("editor");
 
+    let pubKind: string = $derived(
+        initialMeta ? optPubKind(initialMeta.pub_kind) : "",
+    );
     let institution: string = $derived(
         initialMeta ? optText(initialMeta.institution) : "",
     );
+    let department: string = $derived(
+        initialMeta ? optText(initialMeta.department) : "",
+    );
+    let degree: string = $derived(
+        initialMeta ? optText(initialMeta.degree) : "",
+    );
     let doi: string = $derived(initialMeta ? optText(initialMeta.doi) : "");
+    let arxivId: string = $derived(
+        initialMeta ? optText(initialMeta.arxiv_id) : "",
+    );
     let journal: string = $derived(
         initialMeta ? optText(initialMeta.journal) : "",
+    );
+    let conference: string = $derived(
+        initialMeta ? optText(initialMeta.conference) : "",
+    );
+    let bookTitle: string = $derived(
+        initialMeta ? optText(initialMeta.book_title) : "",
     );
     let volume: string = $derived(
         initialMeta ? optText(initialMeta.volume) : "",
     );
     let issue: string = $derived(initialMeta ? optText(initialMeta.issue) : "");
+    let month: string = $derived(initialMeta ? optText(initialMeta.month) : "");
+    let edition: string = $derived(
+        initialMeta ? optText(initialMeta.edition) : "",
+    );
     let publisher: string = $derived(
         initialMeta ? optText(initialMeta.publisher) : "",
     );
+    let location: string = $derived(
+        initialMeta ? optText(initialMeta.location) : "",
+    );
     let isbn: string = $derived(initialMeta ? optText(initialMeta.isbn) : "");
+    let issn: string = $derived(initialMeta ? optText(initialMeta.issn) : "");
     let url: string = $derived(initialMeta ? optText(initialMeta.url) : "");
     let pagesRange: string = $derived(
         initialMeta ? optText(initialMeta.pages_range) : "",
     );
+    let accessedDate: string = $derived(
+        initialMeta ? optText(initialMeta.accessed_date) : "",
+    );
 
+    let showAllCitationFields: boolean = $state<boolean>(false);
     let isSubmitting: boolean = $state<boolean>(false);
     let formError: string | null = $state<string | null>(null);
+
+    const hasAcademicOnlyFields: boolean = $derived(
+        Boolean(
+            institution
+            || department
+            || degree
+            || arxivId
+            || journal
+            || conference
+            || bookTitle
+            || volume
+            || issue
+            || issn
+            || pagesRange,
+        ),
+    );
+
+    const showFullCitationFields: boolean = $derived(
+        showAllCitationFields
+            || hasAcademicOnlyFields
+            || bookTypeChoice !== "book"
+            || (pubKind !== "" && pubKind !== "book"),
+    );
 
     const resolveBookType: () => BookType = (): BookType => {
         if (
@@ -206,15 +277,26 @@
             book_type:     O.some(resolveBookType()),
             academic_meta: O.some(
                 buildAcademicMeta({
+                    pub_kind:      pubKind,
                     institution,
+                    department,
+                    degree,
                     doi,
+                    arxiv_id:      arxivId,
                     journal,
+                    conference,
+                    book_title:    bookTitle,
                     volume,
                     issue,
+                    month,
+                    edition,
                     publisher,
+                    location,
                     isbn,
+                    issn,
                     url,
-                    pages_range: pagesRange,
+                    pages_range:   pagesRange,
+                    accessed_date: accessedDate,
                 }),
             ),
             cover_source_path: coverPatch,
@@ -318,7 +400,8 @@
                 <span>Year</span>
                 <input
                     class="tui-input"
-                    type="number"
+                    type="text"
+                    inputmode="numeric"
                     placeholder="optional"
                     bind:value={yearStr}
                 />
@@ -340,7 +423,8 @@
                 <span>Pages</span>
                 <input
                     class="tui-input"
-                    type="number"
+                    type="text"
+                    inputmode="numeric"
                     placeholder="optional"
                     bind:value={pagesStr}
                 />
@@ -429,23 +513,44 @@
         </div>
 
         <fieldset class="meta-fieldset">
-            <legend>Academic / Citation Metadata (optional)</legend>
+            <legend>Citation / Publication Metadata (optional)</legend>
+
+            <div class="fieldset-head">
+                <div class="field kind-field">
+                    <span>Publication Kind</span>
+                    <TuiSelect
+                        ariaLabel="Publication kind"
+                        value={pubKind}
+                        options={publicationKindOptions}
+                        onChange={(next: string): void => {
+                            pubKind = next;
+                        }}
+                    />
+                </div>
+                {#if !showFullCitationFields}
+                    <button
+                        type="button"
+                        class="tui-btn ghost"
+                        onclick={(): void => {
+                            showAllCitationFields = true;
+                        }}
+                    >
+                        + Paper / Academic Fields
+                    </button>
+                {:else if !hasAcademicOnlyFields && bookTypeChoice === "book" && (pubKind === "" || pubKind === "book")}
+                    <button
+                        type="button"
+                        class="tui-btn ghost"
+                        onclick={(): void => {
+                            showAllCitationFields = false;
+                        }}
+                    >
+                        Hide Extra Fields
+                    </button>
+                {/if}
+            </div>
+
             <div class="grid-2">
-                <input
-                    class="tui-input"
-                    placeholder="Institution / University"
-                    bind:value={institution}
-                />
-                <input
-                    class="tui-input"
-                    placeholder="Journal / Venue"
-                    bind:value={journal}
-                />
-                <input
-                    class="tui-input"
-                    placeholder="DOI"
-                    bind:value={doi}
-                />
                 <input
                     class="tui-input"
                     placeholder="Publisher"
@@ -453,25 +558,95 @@
                 />
                 <input
                     class="tui-input"
-                    placeholder="Volume"
-                    bind:value={volume}
+                    placeholder="Location (City, Country)"
+                    bind:value={location}
                 />
                 <input
                     class="tui-input"
-                    placeholder="Issue"
-                    bind:value={issue}
+                    placeholder="Edition (e.g. 2nd)"
+                    bind:value={edition}
+                />
+                <input
+                    class="tui-input"
+                    placeholder="Month (e.g. Oct.)"
+                    bind:value={month}
+                />
+                <input
+                    class="tui-input"
+                    placeholder="DOI (e.g. 10.1145/...)"
+                    bind:value={doi}
                 />
                 <input
                     class="tui-input"
                     placeholder="ISBN"
                     bind:value={isbn}
                 />
+
+                {#if showFullCitationFields}
+                    <input
+                        class="tui-input"
+                        placeholder="Journal / Periodical"
+                        bind:value={journal}
+                    />
+                    <input
+                        class="tui-input"
+                        placeholder="Conference / Proceedings"
+                        bind:value={conference}
+                    />
+                    <input
+                        class="tui-input"
+                        placeholder="Parent Book Title (for chapters)"
+                        bind:value={bookTitle}
+                    />
+                    <input
+                        class="tui-input"
+                        placeholder="Institution / University"
+                        bind:value={institution}
+                    />
+                    <input
+                        class="tui-input"
+                        placeholder="Department (for theses)"
+                        bind:value={department}
+                    />
+                    <input
+                        class="tui-input"
+                        placeholder="Degree (e.g. Ph.D. dissertation)"
+                        bind:value={degree}
+                    />
+                    <input
+                        class="tui-input"
+                        placeholder="Volume"
+                        bind:value={volume}
+                    />
+                    <input
+                        class="tui-input"
+                        placeholder="Issue / Number"
+                        bind:value={issue}
+                    />
+                    <input
+                        class="tui-input"
+                        placeholder="Pages range (e.g. 12-28)"
+                        bind:value={pagesRange}
+                    />
+                    <input
+                        class="tui-input"
+                        placeholder="arXiv ID (e.g. 2301.00001)"
+                        bind:value={arxivId}
+                    />
+                    <input
+                        class="tui-input"
+                        placeholder="ISSN"
+                        bind:value={issn}
+                    />
+                {/if}
+
                 <input
                     class="tui-input"
-                    placeholder="Pages range"
-                    bind:value={pagesRange}
+                    placeholder="Accessed date (e.g. Dec. 12, 2026)"
+                    bind:value={accessedDate}
                 />
             </div>
+
             <input
                 class="tui-input"
                 placeholder="URL"
@@ -593,6 +768,17 @@
         gap: 0.3rem;
         font-size: 0.84rem;
         color: var(--fg-muted);
+    }
+    .fieldset-head {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: flex-end;
+        gap: 0.5rem;
+    }
+    .kind-field {
+        flex: 1;
+        min-width: 14rem;
     }
     .inline-row {
         display: flex;

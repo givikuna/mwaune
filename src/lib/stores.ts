@@ -5,9 +5,11 @@ import { filterBooks } from "./utils";
 
 export const emptyFilters: FilterOptions = {
     query:       none,
+    author:      none,
     genre:       none,
     language:    none,
     book_type:   none,
+    file_type:   none,
     read_status: none,
     year_range:  none,
     page_range:  none,

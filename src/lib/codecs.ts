@@ -14,19 +14,31 @@ import type {
     Note,
     PdfDarkMode,
     Progress,
+    PublicationKind,
     UpdateBookPayload,
 } from "./types";
 
 export interface RawAcademicMetadata {
-    readonly institution: string | null;
-    readonly doi:         string | null;
-    readonly journal:     string | null;
-    readonly volume:      string | null;
-    readonly issue:       string | null;
-    readonly publisher:   string | null;
-    readonly isbn:        string | null;
-    readonly url:         string | null;
-    readonly pages_range: string | null;
+    readonly pub_kind:      PublicationKind | null;
+    readonly institution:   string | null;
+    readonly department:    string | null;
+    readonly degree:        string | null;
+    readonly doi:           string | null;
+    readonly arxiv_id:      string | null;
+    readonly journal:       string | null;
+    readonly conference:    string | null;
+    readonly book_title:    string | null;
+    readonly volume:        string | null;
+    readonly issue:         string | null;
+    readonly month:         string | null;
+    readonly edition:       string | null;
+    readonly publisher:     string | null;
+    readonly location:      string | null;
+    readonly isbn:          string | null;
+    readonly issn:          string | null;
+    readonly url:           string | null;
+    readonly pages_range:   string | null;
+    readonly accessed_date: string | null;
 }
 
 export interface RawBook {
@@ -73,28 +85,54 @@ export interface RawExtractedMetadata {
     readonly file_type: FileType;
 }
 
-const decodeAcademic = (raw: RawAcademicMetadata): AcademicMetadata => ({
-    institution: O.fromNullable(raw.institution),
-    doi:         O.fromNullable(raw.doi),
-    journal:     O.fromNullable(raw.journal),
-    volume:      O.fromNullable(raw.volume),
-    issue:       O.fromNullable(raw.issue),
-    publisher:   O.fromNullable(raw.publisher),
-    isbn:        O.fromNullable(raw.isbn),
-    url:         O.fromNullable(raw.url),
-    pages_range: O.fromNullable(raw.pages_range),
+const decodeAcademic: (raw: RawAcademicMetadata) => AcademicMetadata = (
+    raw: RawAcademicMetadata,
+): AcademicMetadata => ({
+    pub_kind:      O.fromNullable(raw.pub_kind),
+    institution:   O.fromNullable(raw.institution),
+    department:    O.fromNullable(raw.department),
+    degree:        O.fromNullable(raw.degree),
+    doi:           O.fromNullable(raw.doi),
+    arxiv_id:      O.fromNullable(raw.arxiv_id),
+    journal:       O.fromNullable(raw.journal),
+    conference:    O.fromNullable(raw.conference),
+    book_title:    O.fromNullable(raw.book_title),
+    volume:        O.fromNullable(raw.volume),
+    issue:         O.fromNullable(raw.issue),
+    month:         O.fromNullable(raw.month),
+    edition:       O.fromNullable(raw.edition),
+    publisher:     O.fromNullable(raw.publisher),
+    location:      O.fromNullable(raw.location),
+    isbn:          O.fromNullable(raw.isbn),
+    issn:          O.fromNullable(raw.issn),
+    url:           O.fromNullable(raw.url),
+    pages_range:   O.fromNullable(raw.pages_range),
+    accessed_date: O.fromNullable(raw.accessed_date),
 });
 
-const encodeAcademic = (meta: AcademicMetadata): RawAcademicMetadata => ({
-    institution: O.toNullable(meta.institution),
-    doi:         O.toNullable(meta.doi),
-    journal:     O.toNullable(meta.journal),
-    volume:      O.toNullable(meta.volume),
-    issue:       O.toNullable(meta.issue),
-    publisher:   O.toNullable(meta.publisher),
-    isbn:        O.toNullable(meta.isbn),
-    url:         O.toNullable(meta.url),
-    pages_range: O.toNullable(meta.pages_range),
+const encodeAcademic: (meta: AcademicMetadata) => RawAcademicMetadata = (
+    meta: AcademicMetadata,
+): RawAcademicMetadata => ({
+    pub_kind:      O.toNullable(meta.pub_kind),
+    institution:   O.toNullable(meta.institution),
+    department:    O.toNullable(meta.department),
+    degree:        O.toNullable(meta.degree),
+    doi:           O.toNullable(meta.doi),
+    arxiv_id:      O.toNullable(meta.arxiv_id),
+    journal:       O.toNullable(meta.journal),
+    conference:    O.toNullable(meta.conference),
+    book_title:    O.toNullable(meta.book_title),
+    volume:        O.toNullable(meta.volume),
+    issue:         O.toNullable(meta.issue),
+    month:         O.toNullable(meta.month),
+    edition:       O.toNullable(meta.edition),
+    publisher:     O.toNullable(meta.publisher),
+    location:      O.toNullable(meta.location),
+    isbn:          O.toNullable(meta.isbn),
+    issn:          O.toNullable(meta.issn),
+    url:           O.toNullable(meta.url),
+    pages_range:   O.toNullable(meta.pages_range),
+    accessed_date: O.toNullable(meta.accessed_date),
 });
 
 export const decodeBook = (raw: RawBook): Book => ({

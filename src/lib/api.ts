@@ -23,6 +23,7 @@ import type {
     CitationFormat,
     Config,
     ExtractedMetadata,
+    GeneratedCitation,
     LibraryStatus,
     Note,
     PdfDarkMode,
@@ -131,11 +132,17 @@ export const readBookBytes: (
 export const updateProgress: (
     bookId: string,
     page: number,
+    totalUnits: O.Option<number>,
 ) => TE.TaskEither<AppError, Progress> = (
     bookId: string,
     page: number,
+    totalUnits: O.Option<number>,
 ): TE.TaskEither<AppError, Progress> =>
-    callTauri<Progress>("update_progress", { bookId, page });
+    callTauri<Progress>("update_progress", {
+        bookId,
+        page,
+        totalUnits: O.toNullable(totalUnits),
+    });
 
 export const setPdfDarkMode: (
     bookId: string,
@@ -187,11 +194,11 @@ export const deleteNote: (
 export const generateCitation: (
     bookId: string,
     format: CitationFormat,
-) => TE.TaskEither<AppError, string> = (
+) => TE.TaskEither<AppError, GeneratedCitation> = (
     bookId: string,
     format: CitationFormat,
-): TE.TaskEither<AppError, string> =>
-    callTauri<string>("generate_citation", { bookId, format });
+): TE.TaskEither<AppError, GeneratedCitation> =>
+    callTauri<GeneratedCitation>("generate_citation", { bookId, format });
 
 export const saveBookCover: (
     bookId: string,
@@ -218,3 +225,21 @@ export const getBookChapters: (
     bookId: string,
 ): TE.TaskEither<AppError, readonly BookChapter[]> =>
     callTauri<readonly BookChapter[]>("get_book_chapters", { bookId });
+
+export const detectFilePages: (
+    filePath: string,
+) => TE.TaskEither<AppError, number> = (
+    filePath: string,
+): TE.TaskEither<AppError, number> =>
+    callTauri<number>("detect_file_pages", { filePath });
+
+export const backfillMissingPages: () => TE.TaskEither<
+    AppError,
+    readonly Book[]
+> = (): TE.TaskEither<AppError, readonly Book[]> =>
+    pipe(
+        callTauri<readonly RawBook[]>("backfill_missing_pages"),
+        TE.map((rawBooks: readonly RawBook[]): readonly Book[] =>
+            rawBooks.map(decodeBook),
+        ),
+    );

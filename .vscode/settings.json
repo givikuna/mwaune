@@ -20,6 +20,8 @@
         "gstreamer",
         "Horiz",
         "huggingface",
+        "intext",
+        "issn",
         "langserver",
         "libav",
         "librsvg",

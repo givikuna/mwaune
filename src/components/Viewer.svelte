@@ -947,8 +947,24 @@
                                         alt={`Figure on page ${pageNum}`}
                                     />
                                 {/each}
-                                {#each calmPage.paragraphs as para, pIdx (pIdx)}
-                                    <p>{para}</p>
+                                {#each calmPage.blocks as block, bIdx (bIdx)}
+                                    {#if block.kind === "heading"}
+                                        {#if block.level === 1}
+                                            <h1 class="calm-h1">
+                                                {block.text}
+                                            </h1>
+                                        {:else if block.level === 2}
+                                            <h2 class="calm-h2">
+                                                {block.text}
+                                            </h2>
+                                        {:else}
+                                            <h3 class="calm-h3">
+                                                {block.text}
+                                            </h3>
+                                        {/if}
+                                    {:else}
+                                        <p>{block.text}</p>
+                                    {/if}
                                 {/each}
                             {:else}
                                 <p class="loading-msg">
@@ -1199,5 +1215,26 @@
         color: var(--fg-muted);
         font-size: 0.8rem;
         margin: 1.5rem 0 0.5rem;
+    }
+
+    .calm-h1 {
+        color: var(--accent);
+        font-size: 1.45rem;
+        line-height: 1.3;
+        margin: 1.5rem 0 0.65rem;
+        padding-bottom: 0.25rem;
+        border-bottom: 1px solid var(--border);
+    }
+    .calm-h2 {
+        color: var(--info);
+        font-size: 1.22rem;
+        line-height: 1.35;
+        margin: 1.25rem 0 0.5rem;
+    }
+    .calm-h3 {
+        color: var(--accent-2);
+        font-size: 1.08rem;
+        line-height: 1.4;
+        margin: 1rem 0 0.4rem;
     }
 </style>

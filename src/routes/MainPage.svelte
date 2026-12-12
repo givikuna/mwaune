@@ -35,6 +35,8 @@
     let showAddModal: boolean = $state<boolean>(false);
     let editingBook: Book | null = $state<Book | null>(null);
     let citingBook: Book | null = $state<Book | null>(null);
+    let deletingBook: Book | null = $state<Book | null>(null);
+    let isDeleting: boolean = $state<boolean>(false);
     let focusedIndex: number = $state<number>(0);
 
     const customGenres: readonly string[] = $derived(
@@ -60,14 +62,21 @@
         ),
     );
 
-    const handleDelete: (book: Book) => Promise<void> = async (
+    const confirmDelete: (book: Book) => Promise<void> = async (
         book: Book,
     ): Promise<void> => {
+        if (isDeleting) {
+            return;
+        }
+        isDeleting = true;
         const res: E.Either<AppError, void> = await deleteBook(book.id)();
+        isDeleting = false;
         if (E.isRight(res)) {
             $books = $books.filter((b: Book): boolean => b.id !== book.id);
+            deletingBook = null;
         } else {
             $error = O.some(res.left);
+            deletingBook = null;
         }
     };
 
@@ -91,6 +100,16 @@
     const handleKeydown: (e: KeyboardEvent) => void = (
         e: KeyboardEvent,
     ): void => {
+        if (deletingBook) {
+            if (e.key === "Escape" && !isDeleting) {
+                e.preventDefault();
+                deletingBook = null;
+            } else if (e.key === "Enter" && !isDeleting) {
+                e.preventDefault();
+                void confirmDelete(deletingBook);
+            }
+            return;
+        }
         if (showAddModal || citingBook || editingBook) {
             return;
         }
@@ -264,7 +283,7 @@
                             void handleToggleRead(book);
                         }}
                         onDelete={(): void => {
-                            void handleDelete(book);
+                            deletingBook = book;
                         }}
                     />
                 {/each}
@@ -331,6 +350,64 @@
             citingBook = null;
         }}
     />
+{/if}
+
+{#if deletingBook}
+    {@const pendingBook: Book = deletingBook}
+    <div
+        class="confirm-backdrop"
+        role="alertdialog"
+        aria-modal="true"
+        aria-label="Confirm book deletion"
+    >
+        <div class="confirm-box">
+            <header class="confirm-header">
+                <h2>Delete Book</h2>
+                <button
+                    type="button"
+                    class="tui-btn ghost"
+                    disabled={isDeleting}
+                    onclick={(): void => {
+                        deletingBook = null;
+                    }}
+                >
+                    <span>Cancel</span>
+                    <kbd class="kbd">Esc</kbd>
+                </button>
+            </header>
+
+            <p class="confirm-message">
+                Permanently delete <strong>{pendingBook.title}</strong>?
+            </p>
+            <p class="confirm-subtext">
+                This removes the file, cover image, and all notes from disk.
+            </p>
+
+            <footer class="confirm-actions">
+                <button
+                    type="button"
+                    class="tui-btn"
+                    disabled={isDeleting}
+                    onclick={(): void => {
+                        deletingBook = null;
+                    }}
+                >
+                    Cancel
+                </button>
+                <button
+                    type="button"
+                    class="tui-btn danger"
+                    disabled={isDeleting}
+                    onclick={(): void => {
+                        void confirmDelete(pendingBook);
+                    }}
+                >
+                    <span>{isDeleting ? "Deleting..." : "Delete"}</span>
+                    <kbd class="kbd">Enter</kbd>
+                </button>
+            </footer>
+        </div>
+    </div>
 {/if}
 
 <style>
@@ -432,5 +509,55 @@
     }
     .status-count {
         color: var(--info);
+    }
+    .confirm-backdrop {
+        position: fixed;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.72);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 60;
+        padding: 1rem;
+    }
+    .confirm-box {
+        width: min(440px, 100%);
+        background: var(--bg);
+        border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--border));
+        border-radius: 4px;
+        padding: 1.15rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    }
+    .confirm-header,
+    .confirm-actions {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+    .confirm-header {
+        padding-bottom: 0.55rem;
+        border-bottom: 1px solid var(--border);
+    }
+    .confirm-header h2 {
+        margin: 0;
+        font-size: 0.96rem;
+        color: var(--danger);
+    }
+    .confirm-message {
+        margin: 0;
+        color: var(--fg);
+        font-size: 0.9rem;
+    }
+    .confirm-subtext {
+        margin: 0;
+        color: var(--fg-muted);
+        font-size: 0.82rem;
+    }
+    .confirm-actions {
+        padding-top: 0.55rem;
+        border-top: 1px solid var(--border);
     }
 </style>

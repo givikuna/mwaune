@@ -1,43 +1,58 @@
 <script lang="ts">
     import * as E from "fp-ts/Either";
     import { generateCitation } from "../lib/api";
-    import type { Book, CitationFormat } from "../lib/types";
+    import {
+        ALL_CITATION_FORMATS,
+        type AppError,
+        type Book,
+        type CitationFormat,
+        type GeneratedCitation,
+    } from "../lib/types";
 
     interface Props {
-        book:    Book;
-        onClose: () => void;
+        readonly book:    Book;
+        readonly onClose: () => void;
     }
 
     let { book, onClose }: Props = $props();
 
-    const formats: readonly CitationFormat[] = [
-        "bibtex",
-        "apa",
-        "mla",
-        "chicago",
-    ];
+    let selectedFormat: CitationFormat = $state<CitationFormat>("apa");
+    let citation: GeneratedCitation | null = $state<GeneratedCitation | null>(
+        null,
+    );
+    let copiedTarget: "ref" | "intext" | null = $state<"ref" | "intext" | null>(
+        null,
+    );
+    let citeError: string | null = $state<string | null>(null);
 
-    let selectedFormat = $state<CitationFormat>("bibtex");
-    let output = $state("");
-    let copied = $state(false);
-    let citeError = $state<string | null>(null);
-
-    const fetchCitation = async (fmt: CitationFormat): Promise<void> => {
+    const fetchCitation: (fmt: CitationFormat) => Promise<void> = async (
+        fmt: CitationFormat,
+    ): Promise<void> => {
         selectedFormat = fmt;
-        copied = false;
+        copiedTarget = null;
         citeError = null;
-        const res = await generateCitation(book.id, fmt)();
+        const res: E.Either<AppError, GeneratedCitation> =
+            await generateCitation(book.id, fmt)();
         if (E.isRight(res)) {
-            output = res.right;
+            citation = res.right;
         } else {
+            citation = null;
             citeError = res.left.message;
         }
     };
 
-    const copyToClipboard = async (): Promise<void> => {
-        if (!output) return;
-        await navigator.clipboard.writeText(output);
-        copied = true;
+    const copyText: (
+        text: string,
+        which: "ref" | "intext",
+    ) => Promise<void> = async (
+        text: string,
+        which: "ref" | "intext",
+    ): Promise<void> => {
+        if (!text) {
+            return;
+        }
+        await navigator.clipboard.writeText(text);
+        copiedTarget = which;
     };
 
     $effect(() => {
@@ -46,8 +61,10 @@
 </script>
 
 <svelte:window
-    onkeydown={(e) => {
-        if (e.key === "Escape") onClose();
+    onkeydown={(e: KeyboardEvent): void => {
+        if (e.key === "Escape") {
+            onClose();
+        }
     }}
 />
 
@@ -73,14 +90,16 @@
             class="format-tabs"
             role="tablist"
         >
-            {#each formats as fmt (fmt)}
+            {#each ALL_CITATION_FORMATS as fmt (fmt)}
                 <button
                     type="button"
                     role="tab"
                     aria-selected={selectedFormat === fmt}
                     class="tui-btn"
                     class:active={selectedFormat === fmt}
-                    onclick={() => fetchCitation(fmt)}
+                    onclick={(): void => {
+                        void fetchCitation(fmt);
+                    }}
                 >
                     [{fmt}]
                 </button>
@@ -89,17 +108,50 @@
 
         {#if citeError}
             <p class="error">[ERROR]: {citeError}</p>
-        {:else}
-            <pre class="cite-output">{output}</pre>
+        {:else if citation}
+            <div class="meta-line">
+                <span>mode: {citation.resolved_kind}</span>
+            </div>
+
+            <pre class="cite-output">{citation.reference}</pre>
+
+            <div class="intext-row">
+                <span class="intext-label">in-text:</span>
+                <code class="intext-code">{citation.in_text}</code>
+                <button
+                    type="button"
+                    class="tui-btn"
+                    onclick={(): void => {
+                        if (citation) {
+                            void copyText(citation.in_text, "intext");
+                        }
+                    }}
+                >
+                    {copiedTarget === "intext" ? "[copied!]" : "[copy]"}
+                </button>
+            </div>
+
+            {#if citation.warnings.length > 0}
+                <ul class="warn-list">
+                    {#each citation.warnings as w, idx (idx)}
+                        <li>! {w}</li>
+                    {/each}
+                </ul>
+            {/if}
         {/if}
 
         <footer class="modal-actions">
             <button
                 type="button"
                 class="tui-btn accent"
-                onclick={copyToClipboard}
+                disabled={!citation}
+                onclick={(): void => {
+                    if (citation) {
+                        void copyText(citation.reference, "ref");
+                    }
+                }}
             >
-                {copied ? "[copied!]" : "[copy to clipboard]"}
+                {copiedTarget === "ref" ? "[copied!]" : "[copy reference]"}
             </button>
         </footer>
     </div>
@@ -117,7 +169,7 @@
         padding: 1rem;
     }
     .modal-box {
-        width: min(600px, 100%);
+        width: min(640px, 100%);
         background: var(--bg);
         border: 1px solid var(--accent);
         padding: 1.25rem;
@@ -138,11 +190,16 @@
     }
     .format-tabs {
         display: flex;
-        gap: 0.75rem;
+        flex-wrap: wrap;
+        gap: 0.5rem;
     }
     .active {
         color: var(--accent);
         font-weight: bold;
+    }
+    .meta-line {
+        font-size: 0.78rem;
+        color: var(--fg-muted);
     }
     .cite-output {
         margin: 0;
@@ -153,6 +210,35 @@
         word-break: break-word;
         font-family: inherit;
         font-size: 0.9rem;
+    }
+    .intext-row {
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+        font-size: 0.85rem;
+    }
+    .intext-label {
+        color: var(--fg-muted);
+    }
+    .intext-code {
+        flex: 1;
+        padding: 0.3rem 0.55rem;
+        background: var(--bg-alt);
+        border: 1px solid var(--border);
+        color: var(--info);
+        font-family: inherit;
+    }
+    .warn-list {
+        margin: 0;
+        padding: 0.45rem 0.65rem;
+        list-style: none;
+        background: var(--bg-alt);
+        border: 1px dashed var(--border);
+        color: var(--fg-muted);
+        font-size: 0.8rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.2rem;
     }
     .error {
         color: var(--danger);

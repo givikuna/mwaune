@@ -1,13 +1,27 @@
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
-import type { CalmPageContent } from "./types";
+import type { CalmBlock, CalmPageContent } from "./types";
 
-interface PositionedRun {
-    readonly text:   string;
-    readonly y:      number;
-    readonly height: number;
-    readonly hasEol: boolean;
+export interface PositionedRun {
+    readonly text:     string;
+    readonly y:        number;
+    readonly height:   number;
+    readonly fontSize: number;
+    readonly hasEol:   boolean;
+}
+
+interface WeightedSize {
+    readonly size:   number;
+    readonly weight: number;
+}
+
+interface BlockAcc {
+    readonly blocks:     readonly CalmBlock[];
+    readonly current:    string;
+    readonly currentLvl: 1 | 2 | 3 | null;
+    readonly prevY:      number | null;
+    readonly prevHeight: number;
 }
 
 interface PdfImageObject {
@@ -18,42 +32,120 @@ interface PdfImageObject {
     readonly bitmap?: ImageBitmap;
 }
 
-export const groupRunsToParagraphs: (
+const MAX_HEADING_CHARS: number = 180;
+
+export const computeMedianFontSize: (
     runs: readonly PositionedRun[],
-) => readonly string[] = (
-    runs: readonly PositionedRun[],
-): readonly string[] => {
-    interface Acc {
-        readonly paragraphs: readonly string[];
-        readonly current:    string;
-        readonly prevY:      number | null;
-        readonly prevHeight: number;
+) => number = (runs: readonly PositionedRun[]): number => {
+    const weighted: readonly WeightedSize[] = runs
+        .map((run: PositionedRun): WeightedSize => ({
+            size:   run.fontSize > 0 ? run.fontSize : run.height,
+            weight: run.text.trim().length,
+        }))
+        .filter(
+            (entry: WeightedSize): boolean =>
+                entry.size > 0 && entry.weight > 0,
+        )
+        .sort((a: WeightedSize, b: WeightedSize): number => a.size - b.size);
+
+    const totalWeight: number = weighted.reduce<number>(
+        (sum: number, entry: WeightedSize): number => sum + entry.weight,
+        0,
+    );
+
+    if (totalWeight === 0) {
+        return 12;
     }
 
-    const initial: Acc = {
-        paragraphs: [],
+    const halfWeight: number = totalWeight / 2;
+
+    interface MedianState {
+        readonly cumulative: number;
+        readonly median:     number | null;
+    }
+
+    const found: MedianState = weighted.reduce<MedianState>(
+        (state: MedianState, entry: WeightedSize): MedianState => {
+            const nextCum: number = state.cumulative + entry.weight;
+            return state.median !== null
+                ? { cumulative: nextCum, median: state.median }
+                : nextCum >= halfWeight
+                  ? { cumulative: nextCum, median: entry.size }
+                  : { cumulative: nextCum, median: null };
+        },
+        { cumulative: 0, median: null },
+    );
+
+    const lastEntry: WeightedSize | undefined = weighted[weighted.length - 1];
+    return found.median ?? lastEntry?.size ?? 12;
+};
+
+export const classifyHeadingLevel: (
+    fontSize: number,
+    medianSize: number,
+) => 1 | 2 | 3 | null = (
+    fontSize: number,
+    medianSize: number,
+): 1 | 2 | 3 | null => {
+    if (medianSize <= 0 || fontSize <= 0) {
+        return null;
+    }
+    const ratio: number = fontSize / medianSize;
+    return ratio >= 1.55 ? 1 : ratio >= 1.3 ? 2 : ratio >= 1.14 ? 3 : null;
+};
+
+const toCalmBlock: (text: string, level: 1 | 2 | 3 | null) => CalmBlock = (
+    text: string,
+    level: 1 | 2 | 3 | null,
+): CalmBlock =>
+    level !== null && text.length <= MAX_HEADING_CHARS
+        ? { kind: "heading", level, text }
+        : { kind: "paragraph", text };
+
+export const groupRunsToBlocks: (
+    runs: readonly PositionedRun[],
+) => readonly CalmBlock[] = (
+    runs: readonly PositionedRun[],
+): readonly CalmBlock[] => {
+    const medianSize: number = computeMedianFontSize(runs);
+
+    const initial: BlockAcc = {
+        blocks:     [],
         current:    "",
+        currentLvl: null,
         prevY:      null,
-        prevHeight: 12,
+        prevHeight: medianSize,
     };
 
-    const reduced: Acc = runs.reduce<Acc>(
-        (acc: Acc, run: PositionedRun): Acc => {
+    const reduced: BlockAcc = runs.reduce<BlockAcc>(
+        (acc: BlockAcc, run: PositionedRun): BlockAcc => {
             const trimmed: string = run.text.trim();
             if (!trimmed) {
                 return acc;
             }
 
+            const runSize: number =
+                run.fontSize > 0 ? run.fontSize : run.height;
+            const runLvl: 1 | 2 | 3 | null = classifyHeadingLevel(
+                runSize,
+                medianSize,
+            );
             const yDelta: number =
                 acc.prevY === null ? 0 : Math.abs(acc.prevY - run.y);
-            const lineH: number = Math.max(8, run.height || acc.prevHeight);
-            const isParagraphBreak: boolean =
-                acc.current.length > 0 && yDelta > lineH * 1.65;
+            const lineH: number = Math.max(8, runSize || acc.prevHeight);
+            const isBlockBreak: boolean =
+                acc.current.length > 0
+                && (yDelta > lineH * 1.65 || runLvl !== acc.currentLvl);
 
-            if (isParagraphBreak) {
+            if (isBlockBreak) {
+                const flushed: CalmBlock = toCalmBlock(
+                    acc.current.trim(),
+                    acc.currentLvl,
+                );
                 return {
-                    paragraphs: [...acc.paragraphs, acc.current.trim()],
+                    blocks:     [...acc.blocks, flushed],
                     current:    trimmed,
+                    currentLvl: runLvl,
                     prevY:      run.y,
                     prevHeight: lineH,
                 };
@@ -67,8 +159,9 @@ export const groupRunsToParagraphs: (
                       : `${acc.current} ${trimmed}`;
 
             return {
-                paragraphs: acc.paragraphs,
+                blocks:     acc.blocks,
                 current:    joined,
+                currentLvl: acc.current.length === 0 ? runLvl : acc.currentLvl,
                 prevY:      run.y,
                 prevHeight: lineH,
             };
@@ -76,9 +169,10 @@ export const groupRunsToParagraphs: (
         initial,
     );
 
-    return reduced.current.trim().length > 0
-        ? [...reduced.paragraphs, reduced.current.trim()]
-        : reduced.paragraphs;
+    const tail: string = reduced.current.trim();
+    return tail.length > 0
+        ? [...reduced.blocks, toCalmBlock(tail, reduced.currentLvl)]
+        : reduced.blocks;
 };
 
 const resolvePdfObject: (
@@ -272,23 +366,42 @@ export const extractCalmPage: (
                 readonly hasEOL?:   boolean;
             };
 
+            const scaleX: number = Math.hypot(
+                typed.transform[0] ?? 0,
+                typed.transform[1] ?? 0,
+            );
+            const scaleY: number = Math.hypot(
+                typed.transform[2] ?? 0,
+                typed.transform[3] ?? 0,
+            );
+            const fontSize: number =
+                scaleY > 0
+                    ? scaleY
+                    : scaleX > 0
+                      ? scaleX
+                      : (typed.height ?? 12);
+
             return [
                 {
                     text:   typed.str,
                     y:      typed.transform[5] ?? 0,
-                    height: typed.height ?? 12,
+                    height:
+                        typed.height && typed.height > 0
+                            ? typed.height
+                            : fontSize,
+                    fontSize,
                     hasEol: Boolean(typed.hasEOL),
                 },
             ];
         },
     );
 
-    const paragraphs: readonly string[] = groupRunsToParagraphs(runs);
+    const blocks: readonly CalmBlock[] = groupRunsToBlocks(runs);
     const images: readonly string[] = await extractPageImages(page);
 
     return {
         page: pageNum,
-        paragraphs,
+        blocks,
         images,
     };
 };

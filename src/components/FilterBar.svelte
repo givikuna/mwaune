@@ -2,6 +2,7 @@
     import * as O from "fp-ts/Option";
     import { pipe } from "fp-ts/function";
     import {
+        collectAuthors,
         collectBookTypes,
         collectGenres,
         collectLanguages,
@@ -13,6 +14,7 @@
     import type {
         Book,
         BookType,
+        FileType,
         FilterOptions,
         ReadStatus,
     } from "../lib/types";
@@ -28,6 +30,7 @@
     let { library, customGenres, customTypes, filters, onChange }: Props =
         $props();
 
+    const authors: readonly string[] = $derived(collectAuthors(library));
     const genres: readonly string[] = $derived(
         collectGenres(library, customGenres),
     );
@@ -35,6 +38,11 @@
     const bookTypes: readonly BookType[] = $derived(
         collectBookTypes(library, customTypes),
     );
+
+    const authorOptions: readonly SelectOption[] = $derived([
+        { value: "", label: "Author: All" },
+        ...authors.map((a: string): SelectOption => ({ value: a, label: a })),
+    ]);
 
     const genreOptions: readonly SelectOption[] = $derived([
         { value: "", label: "Genre: All" },
@@ -53,6 +61,13 @@
             return { value: label, label };
         }),
     ]);
+
+    const formatOptions: readonly SelectOption[] = [
+        { value: "", label: "Fmt: All" },
+        { value: "pdf", label: "pdf" },
+        { value: "epub", label: "epub" },
+        { value: "mobi", label: "mobi" },
+    ];
 
     let minYear: string = $state<string>("");
     let maxYear: string = $state<string>("");
@@ -106,11 +121,17 @@
         onChange({ ...filters, page_range: toRange(minPages, maxPages) });
     };
 
+    const selectedAuthor: string = $derived(
+        O.getOrElse((): string => "")(filters.author),
+    );
     const selectedGenre: string = $derived(
         O.getOrElse((): string => "")(filters.genre),
     );
     const selectedLang: string = $derived(
         O.getOrElse((): string => "")(filters.language),
+    );
+    const selectedFormat: string = $derived(
+        O.getOrElse((): string => "")(filters.file_type),
     );
     const selectedTypeKey: string = $derived(
         pipe(
@@ -141,9 +162,11 @@
     };
 
     const hasActiveFilters: boolean = $derived(
-        O.isSome(filters.genre)
+        O.isSome(filters.author)
+            || O.isSome(filters.genre)
             || O.isSome(filters.language)
             || O.isSome(filters.book_type)
+            || O.isSome(filters.file_type)
             || O.isSome(filters.read_status)
             || O.isSome(filters.year_range)
             || O.isSome(filters.page_range),
@@ -174,6 +197,17 @@
 
     <div class="select-group">
         <TuiSelect
+            ariaLabel="Filter by author"
+            value={selectedAuthor}
+            options={authorOptions}
+            onChange={(val: string): void =>
+                onChange({
+                    ...filters,
+                    author: val ? O.some(val) : O.none,
+                })}
+        />
+
+        <TuiSelect
             ariaLabel="Filter by genre"
             value={selectedGenre}
             options={genreOptions}
@@ -201,6 +235,17 @@
             options={typeOptions}
             onChange={handleTypeSelect}
         />
+
+        <TuiSelect
+            ariaLabel="Filter by format"
+            value={selectedFormat}
+            options={formatOptions}
+            onChange={(val: string): void =>
+                onChange({
+                    ...filters,
+                    file_type: val ? O.some(val as FileType) : O.none,
+                })}
+        />
     </div>
 
     <div class="range-group">
@@ -208,7 +253,8 @@
             <span class="range-label">Year</span>
             <input
                 class="tui-input range-num"
-                type="number"
+                type="text"
+                inputmode="numeric"
                 aria-label="Minimum year"
                 placeholder="min"
                 bind:value={minYear}
@@ -217,7 +263,8 @@
             <span class="dash">–</span>
             <input
                 class="tui-input range-num"
-                type="number"
+                type="text"
+                inputmode="numeric"
                 aria-label="Maximum year"
                 placeholder="max"
                 bind:value={maxYear}
@@ -229,7 +276,8 @@
             <span class="range-label">Pages</span>
             <input
                 class="tui-input range-num"
-                type="number"
+                type="text"
+                inputmode="numeric"
                 aria-label="Minimum pages"
                 placeholder="min"
                 bind:value={minPages}
@@ -238,7 +286,8 @@
             <span class="dash">–</span>
             <input
                 class="tui-input range-num"
-                type="number"
+                type="text"
+                inputmode="numeric"
                 aria-label="Maximum pages"
                 placeholder="max"
                 bind:value={maxPages}

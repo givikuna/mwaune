@@ -37,6 +37,18 @@ pub enum BookType {
     Other(String),
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum PublicationKind {
+    Book,
+    JournalArticle,
+    ConferencePaper,
+    Preprint,
+    Thesis,
+    BookChapter,
+    Report,
+}
+
 #[derive(
     Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default,
 )]
@@ -65,15 +77,37 @@ pub struct Contributor {
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct AcademicMetadata {
+    #[serde(default)]
+    pub pub_kind: Option<PublicationKind>,
     pub institution: Option<String>,
+    #[serde(default)]
+    pub department: Option<String>,
+    #[serde(default)]
+    pub degree: Option<String>,
     pub doi: Option<String>,
+    #[serde(default)]
+    pub arxiv_id: Option<String>,
     pub journal: Option<String>,
+    #[serde(default)]
+    pub conference: Option<String>,
+    #[serde(default)]
+    pub book_title: Option<String>,
     pub volume: Option<String>,
     pub issue: Option<String>,
+    #[serde(default)]
+    pub month: Option<String>,
+    #[serde(default)]
+    pub edition: Option<String>,
     pub publisher: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
     pub isbn: Option<String>,
+    #[serde(default)]
+    pub issn: Option<String>,
     pub url: Option<String>,
     pub pages_range: Option<String>,
+    #[serde(default)]
+    pub accessed_date: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
@@ -120,21 +154,26 @@ pub fn compute_book_id(title: &str, authors: &[String]) -> String {
     hasher.finalize().to_hex()[..16].to_string()
 }
 
-pub fn with_progress(book: &Book, page: u32, now_unix: i64) -> Book {
-    (|pct: f32| -> Book {
-        Book {
-            progress: Progress {
-                page,
-                percentage: pct,
-                updated_at: now_unix,
-            },
-            read: book.read || pct >= 0.99,
-            ..book.clone()
-        }
-    })(
-        book.pages
-            .filter(|&t: &u32| -> bool { t > 0 })
-            .map(|t: u32| -> f32 { (page as f32 / t as f32).clamp(0.0, 1.0) })
-            .unwrap_or(0.0),
-    )
+pub fn with_progress(
+    book: &Book,
+    page: u32,
+    total_units: Option<u32>,
+    now_unix: i64,
+) -> Book {
+    let denom: Option<u32> = total_units
+        .or(book.pages)
+        .filter(|&t: &u32| -> bool { t > 0 });
+    let pct: f32 = denom
+        .map(|t: u32| -> f32 { (page as f32 / t as f32).clamp(0.0, 1.0) })
+        .unwrap_or(0.0);
+
+    Book {
+        progress: Progress {
+            page,
+            percentage: pct,
+            updated_at: now_unix,
+        },
+        read: book.read || pct >= 0.99,
+        ..book.clone()
+    }
 }

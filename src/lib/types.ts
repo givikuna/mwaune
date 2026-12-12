@@ -43,7 +43,35 @@ export type HighlightColor = (typeof ALL_HIGHLIGHT_COLORS)[number];
 
 export type ReadStatus = "read" | "unread" | "in-progress";
 
-export type CitationFormat = "bibtex" | "apa" | "mla" | "chicago";
+export const ALL_PUBLICATION_KINDS = [
+    "book",
+    "journal-article",
+    "conference-paper",
+    "preprint",
+    "thesis",
+    "book-chapter",
+    "report",
+] as const;
+
+export type PublicationKind = (typeof ALL_PUBLICATION_KINDS)[number];
+
+export const ALL_CITATION_FORMATS = [
+    "apa",
+    "mla",
+    "chicago",
+    "ieee",
+    "bibtex",
+] as const;
+
+export type CitationFormat = (typeof ALL_CITATION_FORMATS)[number];
+
+export interface GeneratedCitation {
+    readonly format:        CitationFormat;
+    readonly resolved_kind: PublicationKind;
+    readonly reference:     string;
+    readonly in_text:       string;
+    readonly warnings:      readonly string[];
+}
 
 // ---------- routing ----------
 
@@ -79,15 +107,26 @@ export interface Note {
 }
 
 export interface AcademicMetadata {
-    readonly institution: Option<string>;
-    readonly doi:         Option<string>;
-    readonly journal:     Option<string>;
-    readonly volume:      Option<string>;
-    readonly issue:       Option<string>;
-    readonly publisher:   Option<string>;
-    readonly isbn:        Option<string>;
-    readonly url:         Option<string>;
-    readonly pages_range: Option<string>;
+    readonly pub_kind:      Option<PublicationKind>;
+    readonly institution:   Option<string>;
+    readonly department:    Option<string>;
+    readonly degree:        Option<string>;
+    readonly doi:           Option<string>;
+    readonly arxiv_id:      Option<string>;
+    readonly journal:       Option<string>;
+    readonly conference:    Option<string>;
+    readonly book_title:    Option<string>;
+    readonly volume:        Option<string>;
+    readonly issue:         Option<string>;
+    readonly month:         Option<string>;
+    readonly edition:       Option<string>;
+    readonly publisher:     Option<string>;
+    readonly location:      Option<string>;
+    readonly isbn:          Option<string>;
+    readonly issn:          Option<string>;
+    readonly url:           Option<string>;
+    readonly pages_range:   Option<string>;
+    readonly accessed_date: Option<string>;
 }
 
 export interface Book {
@@ -138,19 +177,32 @@ export interface BookChapter {
     readonly html:  string;
 }
 
+export type CalmBlock =
+    | {
+          readonly kind:  "heading";
+          readonly level: 1 | 2 | 3;
+          readonly text:  string;
+      }
+    | {
+          readonly kind: "paragraph";
+          readonly text: string;
+      };
+
 export interface CalmPageContent {
-    readonly page:       number;
-    readonly paragraphs: readonly string[];
-    readonly images:     readonly string[];
+    readonly page:   number;
+    readonly blocks: readonly CalmBlock[];
+    readonly images: readonly string[];
 }
 
 // ---------- filters ----------
 
 export interface FilterOptions {
     readonly query:       Option<string>;
+    readonly author:      Option<string>;
     readonly genre:       Option<string>;
     readonly language:    Option<string>;
     readonly book_type:   Option<BookType>;
+    readonly file_type:   Option<FileType>;
     readonly read_status: Option<ReadStatus>;
     readonly year_range:  Option<readonly [number, number]>;
     readonly page_range:  Option<readonly [number, number]>;

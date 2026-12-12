@@ -47,6 +47,28 @@
             pkgs.stdenv.cc.cc.lib
           ];
 
+        frontend = pkgs.buildNpmPackage {
+          pname = "mwaune-frontend";
+          version = "0.1.0";
+          src = ./.;
+          nodejs = pkgs.nodejs_latest;
+
+          npmDepsHash = pkgs.lib.fakeHash;
+
+          buildPhase = ''
+            runHook preBuild
+            npm run build
+            runHook postBuild
+          '';
+
+          installPhase = ''
+            runHook preInstall
+            mkdir -p $out
+            cp -r dist $out/dist
+            runHook postInstall
+          '';
+        };
+
         tauriApp = naersk'.buildPackage {
           src = ./.;
           nativeBuildInputs = with pkgs; [
@@ -57,9 +79,6 @@
             glib
             gdk-pixbuf
             librsvg
-
-            nodejs_latest
-            nodePackages_latest.npm
           ];
           buildInputs =
             (with pkgs; [
@@ -84,8 +103,8 @@
             ]);
 
           preBuild = ''
-            npm install
-            npm run build
+            rm -rf dist
+            cp -r --no-preserve=mode ${frontend}/dist ./dist
           '';
 
           TAURI_SKIP_BUILD = "1";
@@ -93,10 +112,13 @@
         };
       in
       {
-        packages.default = tauriApp;
+        packages = {
+          default = tauriApp;
+          inherit frontend;
+        };
         apps.default = {
           type = "app";
-          program = "${tauriApp}/bin/mwaune";
+          program = "${tauriApp}/bin/app";
         };
         devShells.default = pkgs.mkShell {
           buildInputs =
