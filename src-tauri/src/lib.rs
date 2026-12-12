@@ -5,6 +5,7 @@ pub mod config;
 pub mod extract;
 pub mod metadata;
 pub mod notes;
+pub mod reader;
 pub mod search;
 pub mod types;
 
@@ -16,8 +17,12 @@ use tauri::Builder;
 use crate::{config::Config, metadata::MetadataStore};
 
 pub fn run() {
-    let default_dir: PathBuf = Config::default().data_dir;
-    let cfg: Config = config::load_config(&default_dir).unwrap_or_default();
+    let startup_dir: PathBuf = config::resolve_startup_data_dir();
+    let cfg: Config =
+        config::load_config(&startup_dir).unwrap_or_else(|_| Config {
+            data_dir: startup_dir.clone(),
+            ..Config::default()
+        });
     let metadata: MetadataStore =
         MetadataStore::load(&cfg.data_dir).unwrap_or_default();
 
@@ -38,12 +43,15 @@ pub fn run() {
             commands::update_book,
             commands::delete_book,
             commands::read_book_bytes,
+            commands::read_book_cover,
+            commands::get_book_chapters,
             commands::update_progress,
             commands::set_pdf_dark_mode,
             commands::get_notes,
             commands::add_note,
             commands::delete_note,
             commands::generate_citation,
+            commands::save_book_cover,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri app");

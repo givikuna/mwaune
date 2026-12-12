@@ -9,45 +9,168 @@ body {
     background: var(--bg);
     color: var(--fg);
     font-family: "JetBrains Mono", "Fira Code", monospace;
+    font-size: 13.5px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
 }
 
+/* Buttons */
 .tui-btn {
-    background: none;
-    border: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 3px;
     color: var(--fg-muted);
     font-family: inherit;
-    font-size: 0.95rem;
+    font-size: 0.86rem;
     cursor: pointer;
-    padding: 0.15rem 0.25rem;
+    padding: 0.34rem 0.65rem;
+    line-height: 1.2;
+    transition:
+        color 120ms ease,
+        border-color 120ms ease,
+        background-color 120ms ease;
 }
 
 .tui-btn:hover:not(:disabled) {
     color: var(--fg);
+    border-color: var(--border-strong, var(--fg-muted));
+    background: var(--bg-elev);
 }
 
 .tui-btn:disabled {
-    opacity: 0.45;
+    opacity: 0.4;
     cursor: not-allowed;
+}
+
+.tui-btn.ghost {
+    border-color: transparent;
+    padding: 0.25rem 0.45rem;
+}
+
+.tui-btn.ghost:hover:not(:disabled) {
+    border-color: var(--border);
 }
 
 .tui-btn.accent {
     color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.tui-btn.accent:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 .tui-btn.danger {
     color: var(--danger);
+    border-color: transparent;
 }
 
+.tui-btn.danger:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+/* Keybind badges */
+.kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.25rem;
+    padding: 0.05rem 0.3rem;
+    font-family: inherit;
+    font-size: 0.72rem;
+    line-height: 1.2;
+    color: var(--fg-muted);
+    background: var(--bg-alt);
+    border: 1px solid var(--border);
+    border-radius: 2px;
+}
+
+.tui-btn.accent .kbd {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+}
+
+/* Inputs & native-reset Selects */
 .tui-input {
     background: var(--bg-alt);
     color: var(--fg);
     border: 1px solid var(--border);
-    padding: 0.35rem 0.55rem;
+    border-radius: 3px;
+    padding: 0.36rem 0.6rem;
     font-family: inherit;
-    font-size: 0.9rem;
+    font-size: 0.86rem;
+    line-height: 1.25;
+    transition: border-color 120ms ease;
+}
+
+.tui-input::placeholder {
+    color: var(--fg-muted);
+    opacity: 0.75;
+}
+
+.tui-input:hover {
+    border-color: var(--border-strong, var(--fg-muted));
 }
 
 .tui-input:focus {
     outline: none;
     border-color: var(--accent);
+}
+
+select.tui-input {
+    appearance: none;
+    -webkit-appearance: none;
+    background-color: var(--bg-alt);
+    color: var(--fg);
+    padding-right: 1.75rem;
+    cursor: pointer;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238f8172' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.55rem center;
+}
+
+select.tui-input option {
+    background-color: var(--bg-alt);
+    color: var(--fg);
+}
+
+/* Remove white native spinners on number inputs */
+input[type="number"].tui-input {
+    appearance: textfield;
+    -moz-appearance: textfield;
+}
+
+input[type="number"].tui-input::-webkit-inner-spin-button,
+input[type="number"].tui-input::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+
+input[type="search"].tui-input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+}
+
+/* Subtle scrollbar */
+::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+::-webkit-scrollbar-track {
+    background: var(--bg);
+}
+
+::-webkit-scrollbar-thumb {
+    background: var(--border);
+    border-radius: 2px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: var(--border-strong, var(--fg-muted));
 }

@@ -3,26 +3,51 @@
     import { pipe } from "fp-ts/function";
     import Viewer from "../components/Viewer.svelte";
     import { books, config, route } from "../lib/stores";
+    import type { Book, Config, PdfDarkMode, Progress } from "../lib/types";
 
     interface Props {
-        bookId: string;
+        readonly bookId: string;
     }
 
     let { bookId }: Props = $props();
 
-    const book = $derived($books.find((b) => b.id === bookId));
-    const calmModeDefault = $derived(
+    const book: Book | undefined = $derived(
+        $books.find((b: Book): boolean => b.id === bookId),
+    );
+    const calmModeDefault: boolean = $derived(
         pipe(
             $config,
             O.fold(
-                () => false,
-                (c) => c.calm_mode_default,
+                (): boolean => false,
+                (c: Config): boolean => c.calm_mode_default,
             ),
         ),
     );
 
-    const goBack = (): void => {
+    const goBack: () => void = (): void => {
         $route = { page: "main" };
+    };
+
+    const handleProgressSaved: (progress: Progress) => void = (
+        progress: Progress,
+    ): void => {
+        $books = $books.map((b: Book): Book =>
+            b.id === bookId
+                ? {
+                      ...b,
+                      progress,
+                      read: b.read || progress.percentage >= 0.99,
+                  }
+                : b,
+        );
+    };
+
+    const handleDarkModeChanged: (mode: PdfDarkMode) => void = (
+        mode: PdfDarkMode,
+    ): void => {
+        $books = $books.map((b: Book): Book =>
+            b.id === bookId ? { ...b, pdf_dark_mode: mode } : b,
+        );
     };
 </script>
 
@@ -31,10 +56,18 @@
         {book}
         {calmModeDefault}
         onBack={goBack}
+        onProgressSaved={handleProgressSaved}
+        onDarkModeChanged={handleDarkModeChanged}
     />
 {:else}
     <div class="missing">
         <p>Book not found: {bookId}</p>
-        <button onclick={goBack}>[← back]</button>
+        <button
+            type="button"
+            class="tui-btn"
+            onclick={goBack}
+        >
+            [← back]
+        </button>
     </div>
 {/if}

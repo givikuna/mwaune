@@ -19,6 +19,16 @@ pub struct AddBookPayload {
     pub academic_meta: Option<AcademicMetadata>,
 }
 
+fn deserialize_double_option<'de, T, D>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct UpdateBookPayload {
     pub title: Option<String>,
@@ -26,10 +36,27 @@ pub struct UpdateBookPayload {
     pub contributors: Option<Vec<Contributor>>,
     pub genres: Option<Vec<String>>,
     pub language: Option<String>,
-    pub year: Option<i32>,
-    pub pages: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub year: Option<Option<i32>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub pages: Option<Option<u32>>,
     pub book_type: Option<BookType>,
-    pub academic_meta: Option<AcademicMetadata>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub academic_meta: Option<Option<AcademicMetadata>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub cover_source_path: Option<Option<PathBuf>>,
     pub read: Option<bool>,
     pub progress: Option<Progress>,
 }

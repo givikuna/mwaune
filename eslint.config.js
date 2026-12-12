@@ -1,23 +1,13 @@
 import functional from "eslint-plugin-functional";
-import stylistic from "@stylistic/eslint-plugin";
+import eslintConfigPrettier from "eslint-config-prettier";
 
 export default [
-    // ...
     functional.configs.stylistic,
     functional.configs.noStatements,
     functional.configs.currying,
 
     {
-        plugins: {
-            "@stylistic": stylistic,
-        },
         rules: {
-            "@stylistic/semi":               ["error", "never"],
-            "@stylistic/comma-dangle":       ["error", "never"],
-            "@stylistic/arrow-parens":       ["error", "as-needed"],
-            "@stylistic/quotes":             ["error", "double"],
-            "@stylistic/operator-linebreak": ["error", "before"],
-
             "functional/no-let":                    "error",
             "functional/no-classes":                "error",
             "functional/no-loop-statements":        "error",
@@ -37,4 +27,5 @@ export default [
             "prefer-template":   "error",
         },
     },
+    eslintConfigPrettier,
 ];

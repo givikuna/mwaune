@@ -2,7 +2,6 @@
     import * as O from "fp-ts/Option";
     import { pipe } from "fp-ts/function";
     import {
-        bookTypesEqual,
         collectBookTypes,
         collectGenres,
         collectLanguages,
@@ -10,6 +9,7 @@
         parseOptionalInt,
     } from "../lib/utils";
     import { emptyFilters } from "../lib/stores";
+    import TuiSelect, { type SelectOption } from "./TuiSelect.svelte";
     import type {
         Book,
         BookType,
@@ -18,80 +18,121 @@
     } from "../lib/types";
 
     interface Props {
-        library:      readonly Book[];
-        customGenres: readonly string[];
-        customTypes:  readonly string[];
-        filters:      FilterOptions;
-        onChange:     (next: FilterOptions) => void;
+        readonly library:      readonly Book[];
+        readonly customGenres: readonly string[];
+        readonly customTypes:  readonly string[];
+        readonly filters:      FilterOptions;
+        readonly onChange:     (next: FilterOptions) => void;
     }
 
     let { library, customGenres, customTypes, filters, onChange }: Props =
         $props();
 
-    const genres = $derived(collectGenres(library, customGenres));
-    const languages = $derived(collectLanguages(library));
-    const bookTypes = $derived(collectBookTypes(library, customTypes));
+    const genres: readonly string[] = $derived(
+        collectGenres(library, customGenres),
+    );
+    const languages: readonly string[] = $derived(collectLanguages(library));
+    const bookTypes: readonly BookType[] = $derived(
+        collectBookTypes(library, customTypes),
+    );
 
-    let minYear = $state("");
-    let maxYear = $state("");
-    let minPages = $state("");
-    let maxPages = $state("");
+    const genreOptions: readonly SelectOption[] = $derived([
+        { value: "", label: "Genre: All" },
+        ...genres.map((g: string): SelectOption => ({ value: g, label: g })),
+    ]);
 
-    const statuses: readonly { label: string; value: O.Option<ReadStatus> }[] =
-        [
-            { label: "all", value: O.none },
-            { label: "reading", value: O.some("in-progress") },
-            { label: "unread", value: O.some("unread") },
-            { label: "read", value: O.some("read") },
-        ];
+    const langOptions: readonly SelectOption[] = $derived([
+        { value: "", label: "Lang: All" },
+        ...languages.map((l: string): SelectOption => ({ value: l, label: l })),
+    ]);
 
-    const isStatusActive = (target: O.Option<ReadStatus>): boolean =>
+    const typeOptions: readonly SelectOption[] = $derived([
+        { value: "", label: "Type: All" },
+        ...bookTypes.map((bt: BookType): SelectOption => {
+            const label: string = formatBookType(bt);
+            return { value: label, label };
+        }),
+    ]);
+
+    let minYear: string = $state<string>("");
+    let maxYear: string = $state<string>("");
+    let minPages: string = $state<string>("");
+    let maxPages: string = $state<string>("");
+
+    const statuses: readonly {
+        readonly label: string;
+        readonly value: O.Option<ReadStatus>;
+    }[] = [
+        { label: "All", value: O.none },
+        { label: "Reading", value: O.some("in-progress") },
+        { label: "Unread", value: O.some("unread") },
+        { label: "Read", value: O.some("read") },
+    ];
+
+    const isStatusActive: (target: O.Option<ReadStatus>) => boolean = (
+        target: O.Option<ReadStatus>,
+    ): boolean =>
         O.isNone(target)
             ? O.isNone(filters.read_status)
             : O.isSome(filters.read_status)
               && filters.read_status.value === target.value;
 
-    const toRange = (
+    const toRange: (
+        minRaw: string,
+        maxRaw: string,
+    ) => O.Option<readonly [number, number]> = (
         minRaw: string,
         maxRaw: string,
     ): O.Option<readonly [number, number]> => {
-        const lo = parseOptionalInt(minRaw);
-        const hi = parseOptionalInt(maxRaw);
-        if (O.isNone(lo) && O.isNone(hi)) return O.none;
-        const min = O.getOrElse(() => Number.MIN_SAFE_INTEGER)(lo);
-        const max = O.getOrElse(() => Number.MAX_SAFE_INTEGER)(hi);
+        const lo: O.Option<number> = parseOptionalInt(minRaw);
+        const hi: O.Option<number> = parseOptionalInt(maxRaw);
+        if (O.isNone(lo) && O.isNone(hi)) {
+            return O.none;
+        }
+        const min: number = O.getOrElse((): number => Number.MIN_SAFE_INTEGER)(
+            lo,
+        );
+        const max: number = O.getOrElse((): number => Number.MAX_SAFE_INTEGER)(
+            hi,
+        );
         return O.some([min, max] as const);
     };
 
-    const updateYearRange = (): void => {
+    const updateYearRange: () => void = (): void => {
         onChange({ ...filters, year_range: toRange(minYear, maxYear) });
     };
 
-    const updatePageRange = (): void => {
+    const updatePageRange: () => void = (): void => {
         onChange({ ...filters, page_range: toRange(minPages, maxPages) });
     };
 
-    const selectedGenre = $derived(O.getOrElse(() => "")(filters.genre));
-    const selectedLang = $derived(O.getOrElse(() => "")(filters.language));
-    const selectedTypeKey = $derived(
+    const selectedGenre: string = $derived(
+        O.getOrElse((): string => "")(filters.genre),
+    );
+    const selectedLang: string = $derived(
+        O.getOrElse((): string => "")(filters.language),
+    );
+    const selectedTypeKey: string = $derived(
         pipe(
             filters.book_type,
             O.fold(
-                () => "",
-                (t) => formatBookType(t),
+                (): string => "",
+                (t: BookType): string => formatBookType(t),
             ),
         ),
     );
 
-    const handleTypeSelect = (raw: string): void => {
-        const match = bookTypes.find((t) => formatBookType(t) === raw);
+    const handleTypeSelect: (raw: string) => void = (raw: string): void => {
+        const match: BookType | undefined = bookTypes.find(
+            (t: BookType): boolean => formatBookType(t) === raw,
+        );
         onChange({
             ...filters,
             book_type: match ? O.some<BookType>(match) : O.none,
         });
     };
 
-    const resetAll = (): void => {
+    const resetAll: () => void = (): void => {
         minYear = "";
         maxYear = "";
         minPages = "";
@@ -99,7 +140,7 @@
         onChange({ ...emptyFilters, query: filters.query });
     };
 
-    const hasActiveFilters = $derived(
+    const hasActiveFilters: boolean = $derived(
         O.isSome(filters.genre)
             || O.isSome(filters.language)
             || O.isSome(filters.book_type)
@@ -114,112 +155,96 @@
     aria-label="Library filters"
 >
     <div
-        class="status-group"
+        class="segmented"
         role="group"
         aria-label="Read status"
     >
         {#each statuses as s (s.label)}
             <button
                 type="button"
-                class="tui-btn"
+                class="seg-btn"
                 class:active={isStatusActive(s.value)}
-                onclick={() => onChange({ ...filters, read_status: s.value })}
+                onclick={(): void =>
+                    onChange({ ...filters, read_status: s.value })}
             >
-                [{s.label}]
+                {s.label}
             </button>
         {/each}
     </div>
 
     <div class="select-group">
-        <select
-            class="tui-input"
-            aria-label="Filter by genre"
+        <TuiSelect
+            ariaLabel="Filter by genre"
             value={selectedGenre}
-            onchange={(e) =>
+            options={genreOptions}
+            onChange={(val: string): void =>
                 onChange({
                     ...filters,
-                    genre: e.currentTarget.value
-                        ? O.some(e.currentTarget.value)
-                        : O.none,
+                    genre: val ? O.some(val) : O.none,
                 })}
-        >
-            <option value="">genre: all</option>
-            {#each genres as g (g)}
-                <option value={g}>{g}</option>
-            {/each}
-        </select>
+        />
 
-        <select
-            class="tui-input"
-            aria-label="Filter by language"
+        <TuiSelect
+            ariaLabel="Filter by language"
             value={selectedLang}
-            onchange={(e) =>
+            options={langOptions}
+            onChange={(val: string): void =>
                 onChange({
                     ...filters,
-                    language: e.currentTarget.value
-                        ? O.some(e.currentTarget.value)
-                        : O.none,
+                    language: val ? O.some(val) : O.none,
                 })}
-        >
-            <option value="">lang: all</option>
-            {#each languages as lang (lang)}
-                <option value={lang}>{lang}</option>
-            {/each}
-        </select>
+        />
 
-        <select
-            class="tui-input"
-            aria-label="Filter by type"
+        <TuiSelect
+            ariaLabel="Filter by type"
             value={selectedTypeKey}
-            onchange={(e) => handleTypeSelect(e.currentTarget.value)}
-        >
-            <option value="">type: all</option>
-            {#each bookTypes as bt (formatBookType(bt))}
-                <option
-                    value={formatBookType(bt)}
-                    selected={O.isSome(filters.book_type)
-                        && bookTypesEqual(filters.book_type.value, bt)}
-                >
-                    {formatBookType(bt)}
-                </option>
-            {/each}
-        </select>
+            options={typeOptions}
+            onChange={handleTypeSelect}
+        />
     </div>
 
     <div class="range-group">
-        <span class="range-label">year:</span>
-        <input
-            class="tui-input range-num"
-            type="number"
-            placeholder="min"
-            bind:value={minYear}
-            oninput={updateYearRange}
-        />
-        <span>–</span>
-        <input
-            class="tui-input range-num"
-            type="number"
-            placeholder="max"
-            bind:value={maxYear}
-            oninput={updateYearRange}
-        />
+        <div class="range-pair">
+            <span class="range-label">Year</span>
+            <input
+                class="tui-input range-num"
+                type="number"
+                aria-label="Minimum year"
+                placeholder="min"
+                bind:value={minYear}
+                oninput={updateYearRange}
+            />
+            <span class="dash">–</span>
+            <input
+                class="tui-input range-num"
+                type="number"
+                aria-label="Maximum year"
+                placeholder="max"
+                bind:value={maxYear}
+                oninput={updateYearRange}
+            />
+        </div>
 
-        <span class="range-label">pages:</span>
-        <input
-            class="tui-input range-num"
-            type="number"
-            placeholder="min"
-            bind:value={minPages}
-            oninput={updatePageRange}
-        />
-        <span>–</span>
-        <input
-            class="tui-input range-num"
-            type="number"
-            placeholder="max"
-            bind:value={maxPages}
-            oninput={updatePageRange}
-        />
+        <div class="range-pair">
+            <span class="range-label">Pages</span>
+            <input
+                class="tui-input range-num"
+                type="number"
+                aria-label="Minimum pages"
+                placeholder="min"
+                bind:value={minPages}
+                oninput={updatePageRange}
+            />
+            <span class="dash">–</span>
+            <input
+                class="tui-input range-num"
+                type="number"
+                aria-label="Maximum pages"
+                placeholder="max"
+                bind:value={maxPages}
+                oninput={updatePageRange}
+            />
+        </div>
 
         {#if hasActiveFilters}
             <button
@@ -227,7 +252,7 @@
                 class="tui-btn danger"
                 onclick={resetAll}
             >
-                [clear]
+                Clear
             </button>
         {/if}
     </div>
@@ -237,29 +262,63 @@
     .filter-bar {
         display: flex;
         flex-wrap: wrap;
-        gap: 0.75rem 1.25rem;
+        gap: 0.65rem 1rem;
         align-items: center;
         padding: 0.75rem 0;
         border-bottom: 1px solid var(--border);
         margin-bottom: 1rem;
-        font-size: 0.9rem;
     }
-    .status-group,
+    .segmented {
+        display: inline-flex;
+        background: var(--bg-alt);
+        border: 1px solid var(--border);
+        border-radius: 3px;
+        padding: 2px;
+        gap: 2px;
+    }
+    .seg-btn {
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 2px;
+        color: var(--fg-muted);
+        font-family: inherit;
+        font-size: 0.84rem;
+        padding: 0.24rem 0.6rem;
+        cursor: pointer;
+        transition:
+            color 120ms ease,
+            background-color 120ms ease;
+    }
+    .seg-btn:hover {
+        color: var(--fg);
+    }
+    .seg-btn.active {
+        background: var(--bg-elev);
+        color: var(--accent);
+        border-color: var(--border);
+    }
     .select-group,
-    .range-group {
+    .range-group,
+    .range-pair {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 0.5rem;
+        gap: 0.45rem;
+    }
+    .range-pair {
+        gap: 0.35rem;
     }
     .range-label {
         color: var(--fg-muted);
+        font-size: 0.82rem;
+    }
+    .dash {
+        color: var(--fg-muted);
     }
     .range-num {
-        width: 4.5rem;
-    }
-    .active {
-        color: var(--accent);
-        font-weight: bold;
+        width: 4.1rem;
+        text-align: center;
+        padding-left: 0.35rem;
+        padding-right: 0.35rem;
     }
 </style>

@@ -161,16 +161,36 @@ export const encodeAddBookPayload = (payload: AddBookPayload) => ({
     ),
 });
 
-export const encodeUpdateBookPayload = (payload: UpdateBookPayload) => ({
-    title:         O.toNullable(payload.title),
-    authors:       O.toNullable(payload.authors),
-    contributors:  O.toNullable(payload.contributors),
-    genres:        O.toNullable(payload.genres),
-    language:      O.toNullable(payload.language),
-    year:          O.toNullable(payload.year),
-    pages:         O.toNullable(payload.pages),
-    book_type:     O.toNullable(payload.book_type),
-    academic_meta: O.toNullable(O.map(encodeAcademic)(payload.academic_meta)),
-    read:          O.toNullable(payload.read),
-    progress:      O.toNullable(payload.progress),
+const encodePatchEntry = <T, R>(
+    key: string,
+    patch: O.Option<O.Option<T>>,
+    mapper: (v: T) => R,
+): Record<string, R | null> =>
+    O.isNone(patch)
+        ? {}
+        : {
+              [key]: O.isSome(patch.value) ? mapper(patch.value.value) : null,
+          };
+
+export const encodeUpdateBookPayload: (
+    payload: UpdateBookPayload,
+) => Record<string, unknown> = (
+    payload: UpdateBookPayload,
+): Record<string, unknown> => ({
+    title:        O.toNullable(payload.title),
+    authors:      O.toNullable(payload.authors),
+    contributors: O.toNullable(payload.contributors),
+    genres:       O.toNullable(payload.genres),
+    language:     O.toNullable(payload.language),
+    book_type:    O.toNullable(payload.book_type),
+    read:         O.toNullable(payload.read),
+    progress:     O.toNullable(payload.progress),
+    ...encodePatchEntry("year", payload.year, (n: number): number => n),
+    ...encodePatchEntry("pages", payload.pages, (n: number): number => n),
+    ...encodePatchEntry("academic_meta", payload.academic_meta, encodeAcademic),
+    ...encodePatchEntry(
+        "cover_source_path",
+        payload.cover_source_path,
+        (p: string): string => p,
+    ),
 });

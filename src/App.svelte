@@ -3,15 +3,15 @@
     import { pipe } from "fp-ts/function";
     import { config, route } from "./lib/stores";
     import MainPage from "./routes/MainPage.svelte";
-    import BookPage from "./routes/BookPage.svelte";
     import SettingsPage from "./routes/SettingsPage.svelte";
+    import type { Config } from "./lib/types";
 
     $effect(() => {
-        const theme = pipe(
+        const theme: string = pipe(
             $config,
             O.fold(
-                () => "gruvbox",
-                (c) => c.theme,
+                (): string => "gruvbox",
+                (c: Config): string => c.theme,
             ),
         );
         document.documentElement.setAttribute("data-theme", theme);
@@ -23,5 +23,7 @@
 {:else if $route.page === "settings"}
     <SettingsPage />
 {:else}
-    <BookPage bookId={$route.bookId} />
+    {#await import("./routes/BookPage.svelte") then mod}
+        <mod.default bookId={$route.bookId} />
+    {/await}
 {/if}

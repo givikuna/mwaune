@@ -16,12 +16,12 @@ export interface HighlightStyle {
 export const HIGHLIGHT_STYLES: Readonly<
     Record<HighlightColor, HighlightStyle>
 > = {
-    yellow: { fill: "rgba(250, 204, 21, 0.34)", border: "#facc15" },
-    green:  { fill: "rgba(152, 151, 26, 0.34)", border: "#98971a" },
-    blue:   { fill: "rgba(69, 133, 136, 0.36)", border: "#458588" },
-    pink:   { fill: "rgba(211, 134, 155, 0.36)", border: "#d3869b" },
-    orange: { fill: "rgba(254, 128, 25, 0.34)", border: "#fe8019" },
-    red:    { fill: "rgba(204, 36, 29, 0.34)", border: "#cc241d" },
+    yellow: { fill: "rgba(216, 166, 87, 0.30)", border: "#d8a657" },
+    green:  { fill: "rgba(126, 169, 155, 0.30)", border: "#7ea99b" },
+    blue:   { fill: "rgba(147, 164, 176, 0.32)", border: "#93a4b0" },
+    pink:   { fill: "rgba(211, 134, 155, 0.30)", border: "#d3869b" },
+    orange: { fill: "rgba(169, 82, 40, 0.32)", border: "#a95228" },
+    red:    { fill: "rgba(232, 106, 98, 0.30)", border: "#e86a62" },
 };
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));

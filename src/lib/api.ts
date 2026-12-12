@@ -19,6 +19,7 @@ import type {
     AddNoteParams,
     AppError,
     Book,
+    BookChapter,
     CitationFormat,
     Config,
     ExtractedMetadata,
@@ -203,3 +204,17 @@ export const saveBookCover: (
         bookId,
         bytes: Array.from(bytes),
     });
+
+export const readBookCover: (
+    bookId: string,
+) => TE.TaskEither<AppError, ArrayBuffer> = (
+    bookId: string,
+): TE.TaskEither<AppError, ArrayBuffer> =>
+    callTauri<ArrayBuffer>("read_book_cover", { bookId });
+
+export const getBookChapters: (
+    bookId: string,
+) => TE.TaskEither<AppError, readonly BookChapter[]> = (
+    bookId: string,
+): TE.TaskEither<AppError, readonly BookChapter[]> =>
+    callTauri<readonly BookChapter[]>("get_book_chapters", { bookId });

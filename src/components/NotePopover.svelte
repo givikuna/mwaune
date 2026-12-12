@@ -36,8 +36,8 @@
 
     let { mode, defaultColor, onSave, onDelete, onClose }: Props = $props();
 
-    let draft = $state("");
-    let color = $state<HighlightColor>(defaultColor);
+    let draft: string = $state("");
+    let color: HighlightColor = $derived(defaultColor);
 
     $effect(() => {
         if (mode.kind === "create") {

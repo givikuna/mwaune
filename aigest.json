@@ -4,10 +4,54 @@
             "ignore": true
         }
     },
+    "excludeFile": [
+        "./package-lock.json",
+        "./rustfmt.toml",
+        "./Cargo.lock",
+        "./src-tauri/Cargo.lock",
+        "./flake.lock"
+    ],
+    "dir": {
+        "node_modules": {
+            "ignore": true
+        },
+        "build": {
+            "ignore": true
+        },
+        "src-tauri/gen": {
+            "ignore": true
+        },
+        ".vscode": {
+            "ignore": true
+        }
+    },
     "profiles": {
         "fmt": {
             "includeOnly": {
                 "files": ["./package.json", "./.prettierrc"]
+            }
+        },
+        "flakey": {
+            "includeOnly": {
+                "dirs": ["./scripts/", "./src-tauri/capabilities/"],
+                "files": [
+                    "./.prettierrc",
+                    "./package.json",
+                    "./flake.nix",
+                    "./src-tauri/Cargo.toml",
+                    "./src-tauri/build.rs",
+                    "./src-tauri/tauri.conf.json",
+                    "./src/main.ts",
+                    "./src/App.svelte",
+                    "./gitignore",
+                    "./eslint.config.js",
+                    "tsconfig.json",
+                    "./vite.config.ts",
+                    "./Architecture.md",
+                    "./global.d.ts",
+                    "./index.html",
+                    "./.envrc"
+                ]
             }
         }
     }

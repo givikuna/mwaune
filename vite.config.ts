@@ -1,16 +1,15 @@
 import * as vite from "vite";
 import * as svelte from "@sveltejs/vite-plugin-svelte";
-import * as path from "path";
 
-export default vite.defineConfig({
+const config: vite.UserConfig = vite.defineConfig({
     plugins: [svelte.svelte()],
-    resolve: {
-        alias: {
-            "pdfjs-dist": path.resolve(__dirname, "node_modules/pdfjs-dist"),
-        },
+    server:  {
+        host:       "127.0.0.1",
+        port:       5173,
+        strictPort: true,
     },
     optimizeDeps: {
-        include: ["fp-ts", "fuse.js"],
+        include: ["fp-ts", "fuse.js", "pdfjs-dist/legacy/build/pdf.mjs"],
     },
     build: {
         rollupOptions: {
@@ -25,3 +24,5 @@ export default vite.defineConfig({
         },
     },
 });
+
+export default config;

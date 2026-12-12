@@ -41,6 +41,39 @@ fn default_data_dir() -> PathBuf {
         .join(".mwaune")
 }
 
+pub fn resolve_data_dir_pure<I: IntoIterator<Item = String>>(
+    args: I,
+    env_dir: Option<String>,
+    fallback: PathBuf,
+) -> PathBuf {
+    let mut iter: std::iter::Peekable<I::IntoIter> =
+        args.into_iter().peekable();
+
+    while let Some(arg) = iter.next() {
+        if arg == "--dir" {
+            if let Some(next_val) = iter.next() {
+                if !next_val.trim().is_empty() {
+                    return PathBuf::from(next_val);
+                }
+            }
+        } else if let Some(rest) = arg.strip_prefix("--dir=") {
+            if !rest.trim().is_empty() {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+
+    match env_dir {
+        | Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
+        | _ => fallback,
+    }
+}
+
+pub fn resolve_startup_data_dir() -> PathBuf {
+    let env_dir: Option<String> = std::env::var("MWAUNE_DATA_DIR").ok();
+    resolve_data_dir_pure(std::env::args(), env_dir, default_data_dir())
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {

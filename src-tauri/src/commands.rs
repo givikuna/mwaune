@@ -6,6 +6,7 @@ use crate::config::{self, Config};
 use crate::extract::{extract_metadata, ExtractedMetadata};
 use crate::metadata::MetadataStore;
 use crate::notes::{self, HighlightColor, HighlightRect, Note, NoteFile};
+use crate::reader::{extract_book_chapters, BookChapter};
 use crate::types::{AddBookPayload, UpdateBookPayload};
 use serde::Serialize;
 use std::ffi::OsStr;
@@ -226,32 +227,36 @@ pub async fn update_book(
         .find_book_mut(&id)
         .ok_or_else(|| format!("Book not found: {id}"))?;
 
-    if let Some(title) = payload.title {
-        book.title = title;
+    if let Some(year_patch) = payload.year {
+        book.year = year_patch;
     }
-    if let Some(authors) = payload.authors {
-        book.authors = authors;
-    }
-    if let Some(contributors) = payload.contributors {
-        book.contributors = contributors;
-    }
-    if let Some(genres) = payload.genres {
-        book.genres = genres;
-    }
-    if let Some(language) = payload.language {
-        book.language = language;
-    }
-    if payload.year.is_some() {
-        book.year = payload.year;
-    }
-    if payload.pages.is_some() {
-        book.pages = payload.pages;
+    if let Some(pages_patch) = payload.pages {
+        book.pages = pages_patch;
     }
     if let Some(book_type) = payload.book_type {
         book.book_type = book_type;
     }
-    if payload.academic_meta.is_some() {
-        book.academic_meta = payload.academic_meta;
+    if let Some(meta_patch) = payload.academic_meta {
+        book.academic_meta = meta_patch;
+    }
+    if let Some(cover_patch) = payload.cover_source_path {
+        if let Some(old_cover) = book.cover_file.take() {
+            let _ =
+                std::fs::remove_file(data_dir.join("covers").join(old_cover));
+        }
+
+        if let Some(src_cover) = cover_patch {
+            let covers_dir: PathBuf = data_dir.join("covers");
+            std::fs::create_dir_all(&covers_dir).map_err(|e| e.to_string())?;
+            let cover_ext: &str = src_cover
+                .extension()
+                .and_then(|e: &OsStr| e.to_str())
+                .unwrap_or("jpg");
+            let name: String = format!("{}.{cover_ext}", book.id);
+            std::fs::copy(&src_cover, covers_dir.join(&name))
+                .map_err(|e| e.to_string())?;
+            book.cover_file = Some(name);
+        }
     }
     if let Some(read) = payload.read {
         book.read = read;
@@ -505,4 +510,61 @@ pub async fn save_book_cover(
     store.save(&data_dir).map_err(|e| e.to_string())?;
 
     Ok(cover_name)
+}
+
+#[tauri::command]
+pub async fn read_book_cover(
+    state: State<'_, AppState>,
+    book_id: String,
+) -> Result<Response, String> {
+    let data_dir: PathBuf = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .data_dir
+        .clone();
+
+    let cover_file: String = state
+        .metadata
+        .lock()
+        .map_err(|_| "Metadata lock poisoned".to_string())?
+        .find_book(&book_id)
+        .and_then(|b: &Book| b.cover_file.clone())
+        .ok_or_else(|| format!("Cover not found for book: {book_id}"))?;
+
+    let bytes: Vec<u8> =
+        std::fs::read(data_dir.join("covers").join(cover_file))
+            .map_err(|e| e.to_string())?;
+
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+pub async fn get_book_chapters(
+    state: State<'_, AppState>,
+    book_id: String,
+) -> Result<Vec<BookChapter>, String> {
+    let data_dir: PathBuf = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .data_dir
+        .clone();
+
+    let (book_file, file_type): (String, FileType) = state
+        .metadata
+        .lock()
+        .map_err(|_| "Metadata lock poisoned".to_string())?
+        .find_book(&book_id)
+        .map(|b: &Book| (b.book_file.clone(), b.file_type))
+        .ok_or_else(|| format!("Book not found: {book_id}"))?;
+
+    let full_path: PathBuf = data_dir.join("books").join(book_file);
+
+    tokio::task::spawn_blocking(move || {
+        extract_book_chapters(&full_path, file_type)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }

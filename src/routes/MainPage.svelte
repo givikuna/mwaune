@@ -4,7 +4,7 @@
     import * as O from "fp-ts/Option";
     import * as TE from "fp-ts/TaskEither";
     import { pipe } from "fp-ts/function";
-    import { deleteBook, getLibraryStatus } from "../lib/api";
+    import { deleteBook, getLibraryStatus, updateBook } from "../lib/api";
     import {
         books,
         config,
@@ -15,26 +15,36 @@
         nixManagedConfig,
         route,
     } from "../lib/stores";
-    import { formatBookType } from "../lib/utils";
+    import { emptyUpdateBookPayload } from "../lib/utils";
     import AddBookModal from "../components/AddBookModal.svelte";
+    import BookCard from "../components/BookCard.svelte";
     import CitationModal from "../components/CitationModal.svelte";
+    import EditBookModal from "../components/EditBookModal.svelte";
     import FilterBar from "../components/FilterBar.svelte";
-    import type { AppError, Book, LibraryStatus } from "../lib/types";
+    import type {
+        AppError,
+        Book,
+        FilterOptions,
+        LibraryStatus,
+    } from "../lib/types";
 
-    let searchQuery = $state("");
-    let searchInput = $state<HTMLInputElement | null>(null);
-    let showAddModal = $state(false);
-    let citingBook = $state<Book | null>(null);
-    let focusedIndex = $state(0);
+    let searchQuery: string = $state<string>("");
+    let searchInput: HTMLInputElement | null = $state<HTMLInputElement | null>(
+        null,
+    );
+    let showAddModal: boolean = $state<boolean>(false);
+    let editingBook: Book | null = $state<Book | null>(null);
+    let citingBook: Book | null = $state<Book | null>(null);
+    let focusedIndex: number = $state<number>(0);
 
-    const customGenres = $derived(
+    const customGenres: readonly string[] = $derived(
         O.isSome($config) ? $config.value.custom_genres : [],
     );
-    const customTypes = $derived(
+    const customTypes: readonly string[] = $derived(
         O.isSome($config) ? $config.value.custom_types : [],
     );
 
-    const loadLibrary = pipe(
+    const loadLibrary: () => Promise<void> = pipe(
         getLibraryStatus(),
         TE.match(
             (err: AppError): void => {
@@ -50,17 +60,40 @@
         ),
     );
 
-    const handleDelete = async (book: Book): Promise<void> => {
-        const res = await deleteBook(book.id)();
+    const handleDelete: (book: Book) => Promise<void> = async (
+        book: Book,
+    ): Promise<void> => {
+        const res: E.Either<AppError, void> = await deleteBook(book.id)();
         if (E.isRight(res)) {
-            $books = $books.filter((b) => b.id !== book.id);
+            $books = $books.filter((b: Book): boolean => b.id !== book.id);
         } else {
             $error = O.some(res.left);
         }
     };
 
-    const handleKeydown = (e: KeyboardEvent): void => {
-        if (showAddModal || citingBook) return;
+    const handleToggleRead: (book: Book) => Promise<void> = async (
+        book: Book,
+    ): Promise<void> => {
+        const res: E.Either<AppError, Book> = await updateBook(book.id, {
+            ...emptyUpdateBookPayload,
+            read: O.some(!book.read),
+        })();
+        if (E.isRight(res)) {
+            const updated: Book = res.right;
+            $books = $books.map((b: Book): Book =>
+                b.id === updated.id ? updated : b,
+            );
+        } else {
+            $error = O.some(res.left);
+        }
+    };
+
+    const handleKeydown: (e: KeyboardEvent) => void = (
+        e: KeyboardEvent,
+    ): void => {
+        if (showAddModal || citingBook || editingBook) {
+            return;
+        }
         if (
             e.target instanceof HTMLInputElement
             || e.target instanceof HTMLTextAreaElement
@@ -90,19 +123,36 @@
             e.preventDefault();
             focusedIndex = Math.max(0, focusedIndex - 1);
         } else if (e.key === "Enter") {
-            const target = $filteredBooks[focusedIndex];
-            if (target) $route = { page: "book", bookId: target.id };
+            const target: Book | undefined = $filteredBooks[focusedIndex];
+            if (target) {
+                $route = { page: "book", bookId: target.id };
+            }
         } else if (e.key === "c") {
-            const target = $filteredBooks[focusedIndex];
-            if (target) citingBook = target;
+            const target: Book | undefined = $filteredBooks[focusedIndex];
+            if (target) {
+                citingBook = target;
+            }
+        } else if (e.key === "e") {
+            const target: Book | undefined = $filteredBooks[focusedIndex];
+            if (target) {
+                editingBook = target;
+            }
+        } else if (e.key === "r") {
+            const target: Book | undefined = $filteredBooks[focusedIndex];
+            if (target) {
+                void handleToggleRead(target);
+            }
         }
     };
 
     $effect(() => {
-        $filters = {
-            ...$filters,
-            query: searchQuery.trim() ? O.some(searchQuery) : O.none,
-        };
+        const nextQuery: O.Option<string> = searchQuery.trim()
+            ? O.some(searchQuery)
+            : O.none;
+        filters.update((prev: FilterOptions): FilterOptions => ({
+            ...prev,
+            query: nextQuery,
+        }));
     });
 
     $effect(() => {
@@ -119,30 +169,40 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-<div class="tui-container">
-    <header class="tui-header">
-        <h1>mwaune</h1>
-        <div class="header-actions">
+<div class="shell">
+    <header class="topbar">
+        <div class="search-wrap">
             <input
                 bind:this={searchInput}
                 class="tui-input search-input"
                 type="search"
-                placeholder="/ fuzzy search..."
+                aria-label="Search library"
+                placeholder="Search..."
                 bind:value={searchQuery}
             />
+            <kbd class="kbd search-kbd">/</kbd>
+        </div>
+
+        <div class="topbar-actions">
             <button
                 type="button"
                 class="tui-btn accent"
-                onclick={() => (showAddModal = true)}
+                onclick={(): void => {
+                    showAddModal = true;
+                }}
             >
-                [+ upload (u)]
+                <span>Upload</span>
+                <kbd class="kbd">u</kbd>
             </button>
             <button
                 type="button"
                 class="tui-btn"
-                onclick={() => ($route = { page: "settings" })}
+                onclick={(): void => {
+                    $route = { page: "settings" };
+                }}
             >
-                [settings (s)]
+                <span>Settings</span>
+                <kbd class="kbd">s</kbd>
             </button>
         </div>
     </header>
@@ -152,207 +212,225 @@
         {customGenres}
         {customTypes}
         filters={$filters}
-        onChange={(next) => ($filters = next)}
+        onChange={(next: FilterOptions): void => {
+            $filters = next;
+        }}
     />
 
     {#if O.isSome($error)}
         <div class="error-banner">
-            <span>[ERROR]: {$error.value.message}</span>
+            <span>Error: {$error.value.message}</span>
             <button
                 type="button"
-                class="tui-btn"
-                onclick={() => ($error = O.none)}
+                class="tui-btn ghost"
+                onclick={(): void => {
+                    $error = O.none;
+                }}
             >
-                [x]
+                Dismiss
             </button>
         </div>
     {/if}
 
-    <main class="tui-main">
+    <main class="main-area">
         {#if $isLoading}
             <p class="status">Loading library...</p>
         {:else if $filteredBooks.length === 0}
-            <p class="status">No matching books. Press [u] to upload one.</p>
+            <div class="empty-state">
+                <p>No matching books.</p>
+                <p class="empty-hint">
+                    Press <kbd class="kbd">u</kbd> to upload a book or paper.
+                </p>
+            </div>
         {:else}
             <ul class="book-list">
                 {#each $filteredBooks as book, i (book.id)}
-                    <li
-                        class="book-item"
-                        class:focused={i === focusedIndex}
-                        onmouseenter={() => (focusedIndex = i)}
-                    >
-                        <button
-                            type="button"
-                            class="book-trigger"
-                            onclick={() =>
-                                ($route = { page: "book", bookId: book.id })}
-                        >
-                            <div class="book-info">
-                                <span class="cursor">
-                                    {i === focusedIndex ? ">" : " "}
-                                </span>
-                                <span class="title">{book.title}</span>
-                                <span class="author">
-                                    {book.authors.length > 0
-                                        ? `// ${book.authors.join(", ")}`
-                                        : "// Unknown"}
-                                </span>
-                            </div>
-                            <div class="book-meta">
-                                <span class="badge muted">
-                                    [{formatBookType(book.book_type)}]
-                                </span>
-                                <span class="badge file-type">
-                                    [{book.file_type}]
-                                </span>
-                                <span class="badge read-status">
-                                    {book.read
-                                        ? "[x]"
-                                        : book.progress.page > 0
-                                          ? `[p.${book.progress.page}]`
-                                          : "[ ]"}
-                                </span>
-                            </div>
-                        </button>
-
-                        <div class="row-actions">
-                            <button
-                                type="button"
-                                class="tui-btn"
-                                title="Generate citation (c)"
-                                onclick={() => (citingBook = book)}
-                            >
-                                [cite]
-                            </button>
-                            <button
-                                type="button"
-                                class="tui-btn danger"
-                                title="Delete book"
-                                onclick={() => handleDelete(book)}
-                            >
-                                [del]
-                            </button>
-                        </div>
-                    </li>
+                    <BookCard
+                        {book}
+                        focused={i === focusedIndex}
+                        onFocus={(): void => {
+                            focusedIndex = i;
+                        }}
+                        onOpen={(): void => {
+                            $route = { page: "book", bookId: book.id };
+                        }}
+                        onEdit={(): void => {
+                            editingBook = book;
+                        }}
+                        onCite={(): void => {
+                            citingBook = book;
+                        }}
+                        onToggleRead={(): void => {
+                            void handleToggleRead(book);
+                        }}
+                        onDelete={(): void => {
+                            void handleDelete(book);
+                        }}
+                    />
                 {/each}
             </ul>
         {/if}
     </main>
+
+    <footer
+        class="statusbar"
+        aria-label="Keyboard shortcuts"
+    >
+        <div class="status-hints">
+            <span><kbd class="kbd">/</kbd> search</span>
+            <span><kbd class="kbd">j</kbd>/<kbd class="kbd">k</kbd> move</span>
+            <span><kbd class="kbd">Enter</kbd> open</span>
+            <span><kbd class="kbd">e</kbd> edit</span>
+            <span><kbd class="kbd">c</kbd> cite</span>
+            <span><kbd class="kbd">r</kbd> read</span>
+        </div>
+        <span class="status-count">
+            {$filteredBooks.length} / {$books.length} items
+        </span>
+    </footer>
 </div>
 
 {#if showAddModal}
     <AddBookModal
         library={$books}
         config={$config}
-        onAdded={(created) => {
-            $books = [created, ...$books.filter((b) => b.id !== created.id)];
+        onAdded={(created: Book): void => {
+            $books = [
+                created,
+                ...$books.filter((b: Book): boolean => b.id !== created.id),
+            ];
             showAddModal = false;
         }}
-        onClose={() => (showAddModal = false)}
+        onClose={(): void => {
+            showAddModal = false;
+        }}
+    />
+{/if}
+
+{#if editingBook}
+    <EditBookModal
+        book={editingBook}
+        library={$books}
+        config={$config}
+        onSaved={(updated: Book): void => {
+            $books = $books.map((b: Book): Book =>
+                b.id === updated.id ? updated : b,
+            );
+            editingBook = null;
+        }}
+        onClose={(): void => {
+            editingBook = null;
+        }}
     />
 {/if}
 
 {#if citingBook}
     <CitationModal
         book={citingBook}
-        onClose={() => (citingBook = null)}
+        onClose={(): void => {
+            citingBook = null;
+        }}
     />
 {/if}
 
 <style>
-    .tui-container {
+    .shell {
         background-color: var(--bg);
         color: var(--fg);
         min-height: 100vh;
-        padding: 1.5rem 2rem;
-        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        padding: 1.25rem 1.75rem 0.75rem;
     }
-    .tui-header {
+    .topbar {
         display: flex;
         justify-content: space-between;
         align-items: center;
         gap: 1rem;
+        padding-bottom: 0.9rem;
         border-bottom: 1px solid var(--border);
-        padding-bottom: 1rem;
     }
-    .header-actions {
+    .search-wrap {
+        position: relative;
+        flex: 1;
+        max-width: 28rem;
         display: flex;
-        gap: 0.75rem;
         align-items: center;
     }
     .search-input {
-        width: 18rem;
+        width: 100%;
+        padding-right: 2.2rem;
     }
-    h1 {
-        margin: 0;
-        font-size: 1.35rem;
-        color: var(--accent);
+    .search-kbd {
+        position: absolute;
+        right: 0.45rem;
+        pointer-events: none;
+    }
+    .topbar-actions {
+        display: flex;
+        gap: 0.5rem;
+        align-items: center;
     }
     .error-banner {
-        background-color: var(--danger);
-        color: var(--bg);
-        padding: 0.5rem 1rem;
+        background: color-mix(in srgb, var(--danger) 14%, var(--bg-alt));
+        border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--border));
+        border-radius: 3px;
+        color: var(--danger);
+        padding: 0.45rem 0.75rem;
         display: flex;
         justify-content: space-between;
         align-items: center;
-        margin-bottom: 1rem;
-        font-weight: bold;
+        margin-bottom: 0.9rem;
+        font-size: 0.86rem;
+    }
+    .main-area {
+        flex: 1;
+        min-height: 0;
     }
     .status {
         color: var(--fg-muted);
-        font-style: italic;
+        padding: 1.5rem 0;
+    }
+    .empty-state {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 0.35rem;
+        padding: 4.5rem 1rem;
+        color: var(--fg-muted);
+        border: 1px dashed var(--border);
+        border-radius: 3px;
+    }
+    .empty-state p {
+        margin: 0;
+    }
+    .empty-hint {
+        font-size: 0.84rem;
     }
     .book-list {
         list-style: none;
         padding: 0;
         margin: 0;
     }
-    .book-item {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 0.75rem;
-        border-bottom: 1px dashed var(--border);
-    }
-    .book-item.focused {
-        background-color: var(--bg-alt);
-    }
-    .book-trigger {
-        flex: 1;
+    .statusbar {
         display: flex;
         justify-content: space-between;
         align-items: center;
-        padding: 0.55rem 0.4rem;
-        background: none;
-        border: none;
-        color: inherit;
-        font-family: inherit;
-        cursor: pointer;
-        text-align: left;
-    }
-    .book-info,
-    .book-meta,
-    .row-actions {
-        display: flex;
-        align-items: center;
-        gap: 0.65rem;
-    }
-    .cursor {
-        color: var(--accent);
-        white-space: pre;
-    }
-    .title {
-        font-weight: bold;
-        color: var(--info);
-    }
-    .author,
-    .muted {
+        gap: 1rem;
+        margin-top: 1.25rem;
+        padding-top: 0.65rem;
+        border-top: 1px solid var(--border);
+        font-size: 0.78rem;
         color: var(--fg-muted);
     }
-    .file-type {
-        color: var(--accent);
+    .status-hints {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.9rem;
+        align-items: center;
     }
-    .read-status {
-        color: var(--accent-2);
+    .status-count {
+        color: var(--info);
     }
 </style>

@@ -1,6 +1,10 @@
 <script lang="ts">
     import { open } from "@tauri-apps/plugin-dialog";
-    import * as pdfjsLib from "pdfjs-dist";
+    import type {
+        PDFDocumentLoadingTask,
+        PDFDocumentProxy,
+        PDFPageProxy,
+    } from "pdfjs-dist";
     import * as E from "fp-ts/Either";
     import * as O from "fp-ts/Option";
     import {
@@ -15,68 +19,88 @@
         parseOptionalInt,
     } from "../lib/utils";
     import AuthorListInput from "./AuthorListInput.svelte";
+    import TuiSelect, { type SelectOption } from "./TuiSelect.svelte";
     import type {
         AddBookPayload,
+        AppError,
         Book,
         BookType,
         Config,
         Contributor,
         ContributorRole,
+        ExtractedMetadata,
     } from "../lib/types";
 
-    pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-        "pdfjs-dist/build/pdf.worker.min.mjs",
-        import.meta.url,
-    ).toString();
-
     interface Props {
-        library: readonly Book[];
-        config:  O.Option<Config>;
-        onAdded: (book: Book) => void;
-        onClose: () => void;
+        readonly library: readonly Book[];
+        readonly config:  O.Option<Config>;
+        readonly onAdded: (book: Book) => void;
+        readonly onClose: () => void;
     }
 
     let { library, config, onAdded, onClose }: Props = $props();
 
-    const customGenres = $derived(
+    const customGenres: readonly string[] = $derived(
         O.isSome(config) ? config.value.custom_genres : [],
     );
-    const customTypes = $derived(
+    const customTypes: readonly string[] = $derived(
         O.isSome(config) ? config.value.custom_types : [],
     );
-    const availableGenres = $derived(collectGenres(library, customGenres));
+    const availableGenres: readonly string[] = $derived(
+        collectGenres(library, customGenres),
+    );
 
-    let filePath = $state("");
-    let coverPath = $state<O.Option<string>>(O.none);
-    let title = $state("");
-    let authors = $state<readonly string[]>([]);
-    let selectedGenres = $state<readonly string[]>([]);
-    let newGenreDraft = $state("");
-    let language = $state("en");
-    let yearStr = $state("");
-    let pagesStr = $state("");
-    let bookTypeChoice = $state("book");
-    let customTypeDraft = $state("");
+    const bookTypeOptions: readonly SelectOption[] = $derived([
+        { value: "book", label: "book" },
+        { value: "paper", label: "paper" },
+        { value: "academic-paper", label: "academic-paper" },
+        ...customTypes.map((ct: string): SelectOption => ({
+            value: ct,
+            label: ct,
+        })),
+        { value: "__custom__", label: "+ custom type..." },
+    ]);
 
-    let contributors = $state<readonly Contributor[]>([]);
-    let contribName = $state("");
-    let contribRole = $state<ContributorRole>("editor");
+    const contributorRoleOptions: readonly SelectOption[] = [
+        { value: "editor", label: "editor" },
+        { value: "illustrator", label: "illustrator" },
+        { value: "translator", label: "translator" },
+        { value: "contributor", label: "contributor" },
+    ];
 
-    let institution = $state("");
-    let doi = $state("");
-    let journal = $state("");
-    let volume = $state("");
-    let issue = $state("");
-    let publisher = $state("");
-    let isbn = $state("");
-    let url = $state("");
-    let pagesRange = $state("");
+    let filePath: string = $state<string>("");
+    let coverPath: O.Option<string> = $state<O.Option<string>>(O.none);
+    let title: string = $state<string>("");
+    let authors: readonly string[] = $state<readonly string[]>([]);
+    let selectedGenres: readonly string[] = $state<readonly string[]>([]);
+    let newGenreDraft: string = $state<string>("");
+    let language: string = $state<string>("en");
+    let yearStr: string = $state<string>("");
+    let pagesStr: string = $state<string>("");
+    let bookTypeChoice: string = $state<string>("book");
+    let customTypeDraft: string = $state<string>("");
 
-    let isExtracting = $state(false);
-    let isSubmitting = $state(false);
-    let formError = $state<string | null>(null);
+    let contributors: readonly Contributor[] = $state<readonly Contributor[]>(
+        [],
+    );
+    let contribName: string = $state<string>("");
+    let contribRole: ContributorRole = $state<ContributorRole>("editor");
 
-    const resolveBookType = (): BookType => {
+    let institution: string = $state<string>("");
+    let doi: string = $state<string>("");
+    let journal: string = $state<string>("");
+    let volume: string = $state<string>("");
+    let issue: string = $state<string>("");
+    let publisher: string = $state<string>("");
+    let isbn: string = $state<string>("");
+    let url: string = $state<string>("");
+    let pagesRange: string = $state<string>("");
+
+    let isExtracting: boolean = $state<boolean>(false);
+    let isSubmitting: boolean = $state<boolean>(false);
+    let formError: string | null = $state<string | null>(null);
+
+    const resolveBookType: () => BookType = (): BookType => {
         if (
             bookTypeChoice === "book"
             || bookTypeChoice === "paper"
@@ -90,38 +114,53 @@
         return { other: bookTypeChoice };
     };
 
-    const pickBookFile = async (): Promise<void> => {
+    const pickBookFile: () => Promise<void> = async (): Promise<void> => {
         formError = null;
-        const selected = await open({
+        const selected: string | string[] | null = await open({
             multiple: false,
             filters:  [{ name: "Books", extensions: ["pdf", "epub", "mobi"] }],
         });
-        if (typeof selected !== "string") return;
+        if (typeof selected !== "string") {
+            return;
+        }
 
         filePath = selected;
 
-        const stem =
+        const stem: string =
             selected
                 .split(/[/\\]/)
                 .pop()
                 ?.replace(/\.[^.]+$/, "") ?? "";
-        if (!title.trim()) title = stem;
+        if (!title.trim()) {
+            title = stem;
+        }
 
         isExtracting = true;
-        const previewRes = await previewMetadata(selected)();
+        const previewRes: E.Either<
+            AppError,
+            O.Option<ExtractedMetadata>
+        > = await previewMetadata(selected)();
         isExtracting = false;
 
         if (E.isRight(previewRes) && O.isSome(previewRes.right)) {
-            const meta = previewRes.right.value;
-            if (O.isSome(meta.title)) title = meta.title.value;
-            if (meta.authors.length > 0) authors = meta.authors;
-            if (O.isSome(meta.year)) yearStr = String(meta.year.value);
-            if (O.isSome(meta.pages)) pagesStr = String(meta.pages.value);
+            const meta: ExtractedMetadata = previewRes.right.value;
+            if (O.isSome(meta.title)) {
+                title = meta.title.value;
+            }
+            if (meta.authors.length > 0) {
+                authors = meta.authors;
+            }
+            if (O.isSome(meta.year)) {
+                yearStr = String(meta.year.value);
+            }
+            if (O.isSome(meta.pages)) {
+                pagesStr = String(meta.pages.value);
+            }
         }
     };
 
-    const pickCoverFile = async (): Promise<void> => {
-        const selected = await open({
+    const pickCoverFile: () => Promise<void> = async (): Promise<void> => {
+        const selected: string | string[] | null = await open({
             multiple: false,
             filters:  [
                 { name: "Images", extensions: ["jpg", "jpeg", "png", "webp"] },
@@ -132,28 +171,28 @@
         }
     };
 
-    const toggleGenre = (genre: string): void => {
+    const toggleGenre: (genre: string) => void = (genre: string): void => {
         selectedGenres = selectedGenres.includes(genre)
-            ? selectedGenres.filter((g) => g !== genre)
+            ? selectedGenres.filter((g: string): boolean => g !== genre)
             : [...selectedGenres, genre];
     };
 
-    const addCustomGenre = (): void => {
+    const addCustomGenre: () => void = (): void => {
         const clean: string = newGenreDraft.trim();
-
-        if (!clean) return;
+        if (!clean) {
+            return;
+        }
         if (!selectedGenres.includes(clean)) {
             selectedGenres = [...selectedGenres, clean];
         }
-
         newGenreDraft = "";
     };
 
     const addContributor: () => void = (): void => {
         const clean: string = contribName.trim();
-
-        if (!clean) return;
-
+        if (!clean) {
+            return;
+        }
         contributors = [...contributors, { name: clean, role: contribRole }];
         contribName = "";
     };
@@ -164,41 +203,69 @@
         );
     };
 
-    const generateFirstPageCover = async (
+    const generateFirstPageCover: (
+        bookId: string,
+    ) => Promise<O.Option<string>> = async (
         bookId: string,
     ): Promise<O.Option<string>> => {
-        const bytesRes = await readBookBytes(bookId)();
-        if (E.isLeft(bytesRes)) return O.none;
+        const bytesRes: E.Either<AppError, ArrayBuffer> =
+            await readBookBytes(bookId)();
 
-        const loadingTask = pdfjsLib.getDocument({
+        if (E.isLeft(bytesRes)) {
+            return O.none;
+        }
+
+        const pdfjsLib: typeof import("pdfjs-dist/legacy/build/pdf.mjs") =
+            await import("pdfjs-dist/legacy/build/pdf.mjs");
+
+        const workerMod: { readonly default: string } =
+            await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url");
+
+        pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
+
+        const loadingTask: PDFDocumentLoadingTask = pdfjsLib.getDocument({
             data: new Uint8Array(bytesRes.right),
         });
 
         try {
-            const doc = await loadingTask.promise;
-            const page = await doc.getPage(1);
-            const viewport = page.getViewport({ scale: 0.75 });
-            const canvas = document.createElement("canvas");
+            const doc: PDFDocumentProxy = await loadingTask.promise;
+            const page: PDFPageProxy = await doc.getPage(1);
+            const viewport: ReturnType<PDFPageProxy["getViewport"]> =
+                page.getViewport({ scale: 0.75 });
+            const canvas: HTMLCanvasElement = document.createElement("canvas");
             canvas.width = viewport.width;
             canvas.height = viewport.height;
-            const ctx = canvas.getContext("2d");
-            if (!ctx) return O.none;
+            const ctx: CanvasRenderingContext2D | null =
+                canvas.getContext("2d");
+            if (!ctx) {
+                return O.none;
+            }
 
             await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-            const blob = await new Promise<Blob | null>((resolve) =>
-                canvas.toBlob(resolve, "image/jpeg", 0.85),
+            const blob: Blob | null = await new Promise<Blob | null>(
+                (resolve: (value: Blob | null) => void): void => {
+                    canvas.toBlob(resolve, "image/jpeg", 0.85);
+                },
             );
-            if (!blob) return O.none;
+            if (!blob) {
+                return O.none;
+            }
 
-            const jpgBytes = new Uint8Array(await blob.arrayBuffer());
-            const saved = await saveBookCover(bookId, jpgBytes)();
+            const jpgBuffer: ArrayBuffer = await blob.arrayBuffer();
+            const jpgBytes: Uint8Array<ArrayBuffer> = new Uint8Array(jpgBuffer);
+            const saved: E.Either<AppError, string> = await saveBookCover(
+                bookId,
+                jpgBytes,
+            )();
             return E.isRight(saved) ? O.some(saved.right) : O.none;
         } finally {
             await loadingTask.destroy();
         }
     };
 
-    const handleSubmit = async (e: SubmitEvent): Promise<void> => {
+    const handleSubmit: (e: SubmitEvent) => Promise<void> = async (
+        e: SubmitEvent,
+    ): Promise<void> => {
         e.preventDefault();
         formError = null;
 
@@ -236,7 +303,7 @@
         };
 
         isSubmitting = true;
-        const res = await addBook(payload)();
+        const res: E.Either<AppError, Book> = await addBook(payload)();
 
         if (E.isLeft(res)) {
             isSubmitting = false;
@@ -244,9 +311,11 @@
             return;
         }
 
-        let created = res.right;
+        let created: Book = res.right;
         if (O.isNone(coverPath) && created.file_type === "pdf") {
-            const coverFile = await generateFirstPageCover(created.id);
+            const coverFile: O.Option<string> = await generateFirstPageCover(
+                created.id,
+            );
             if (O.isSome(coverFile)) {
                 created = { ...created, cover_file: coverFile };
             }
@@ -258,8 +327,10 @@
 </script>
 
 <svelte:window
-    onkeydown={(e) => {
-        if (e.key === "Escape") onClose();
+    onkeydown={(e: KeyboardEvent): void => {
+        if (e.key === "Escape") {
+            onClose();
+        }
     }}
 />
 
@@ -274,27 +345,30 @@
         onsubmit={handleSubmit}
     >
         <header class="modal-header">
-            <h2>+ Add Book / Paper</h2>
+            <h2>Add Book / Paper</h2>
             <button
                 type="button"
-                class="tui-btn"
+                class="tui-btn ghost"
                 onclick={onClose}
             >
-                [Esc]
+                <span>Close</span>
+                <kbd class="kbd">Esc</kbd>
             </button>
         </header>
 
         {#if formError}
-            <div class="error-banner">[ERROR]: {formError}</div>
+            <div class="error-banner">Error: {formError}</div>
         {/if}
 
         <div class="field-row">
             <button
                 type="button"
                 class="tui-btn accent"
-                onclick={pickBookFile}
+                onclick={(): void => {
+                    void pickBookFile();
+                }}
             >
-                [choose file...]
+                Choose File
             </button>
             <span class="file-label">
                 {filePath || "No file selected (.pdf, .epub, .mobi)"}
@@ -319,26 +393,24 @@
                 {authors}
                 {selectedGenres}
                 {library}
-                onChange={(next) => (authors = next)}
+                onChange={(next: readonly string[]): void => {
+                    authors = next;
+                }}
             />
         </div>
 
         <div class="grid-3">
-            <label class="field">
+            <div class="field">
                 <span>Type</span>
-                <select
-                    class="tui-input"
-                    bind:value={bookTypeChoice}
-                >
-                    <option value="book">book</option>
-                    <option value="paper">paper</option>
-                    <option value="academic-paper">academic-paper</option>
-                    {#each customTypes as ct (ct)}
-                        <option value={ct}>{ct}</option>
-                    {/each}
-                    <option value="__custom__">+ custom type...</option>
-                </select>
-            </label>
+                <TuiSelect
+                    ariaLabel="Book type"
+                    value={bookTypeChoice}
+                    options={bookTypeOptions}
+                    onChange={(next: string): void => {
+                        bookTypeChoice = next;
+                    }}
+                />
+            </div>
 
             <label class="field">
                 <span>Language</span>
@@ -388,18 +460,22 @@
                     <button
                         type="button"
                         class="tui-btn"
-                        onclick={pickCoverFile}
+                        onclick={(): void => {
+                            void pickCoverFile();
+                        }}
                     >
-                        [pick cover]
+                        Pick Cover
                     </button>
                     {#if O.isSome(coverPath)}
                         <span class="file-label">{coverPath.value}</span>
                         <button
                             type="button"
                             class="tui-btn danger"
-                            onclick={() => (coverPath = O.none)}
+                            onclick={(): void => {
+                                coverPath = O.none;
+                            }}
                         >
-                            [x]
+                            Remove
                         </button>
                     {:else}
                         <span class="muted">auto (page 1 for PDFs)</span>
@@ -410,24 +486,26 @@
 
         <div class="field">
             <span>Genres</span>
-            <div class="chip-wrap">
-                {#each availableGenres as g (g)}
-                    <button
-                        type="button"
-                        class="chip"
-                        class:selected={selectedGenres.includes(g)}
-                        onclick={() => toggleGenre(g)}
-                    >
-                        {selectedGenres.includes(g) ? `* ${g}` : g}
-                    </button>
-                {/each}
-            </div>
+            {#if availableGenres.length > 0}
+                <div class="chip-wrap">
+                    {#each availableGenres as g (g)}
+                        <button
+                            type="button"
+                            class="chip"
+                            class:selected={selectedGenres.includes(g)}
+                            onclick={(): void => toggleGenre(g)}
+                        >
+                            {g}
+                        </button>
+                    {/each}
+                </div>
+            {/if}
             <div class="inline-row">
                 <input
-                    class="tui-input"
+                    class="tui-input grow-input"
                     placeholder="Add genre..."
                     bind:value={newGenreDraft}
-                    onkeydown={(e) => {
+                    onkeydown={(e: KeyboardEvent): void => {
                         if (e.key === "Enter") {
                             e.preventDefault();
                             addCustomGenre();
@@ -439,7 +517,7 @@
                     class="tui-btn"
                     onclick={addCustomGenre}
                 >
-                    [+ genre]
+                    Add Genre
                 </button>
             </div>
         </div>
@@ -505,39 +583,39 @@
                     <button
                         type="button"
                         class="tui-btn danger"
-                        onclick={() => removeContributor(idx)}
+                        onclick={(): void => removeContributor(idx)}
                     >
-                        [x]
+                        Remove
                     </button>
                 </div>
             {/each}
             <div class="inline-row">
                 <input
-                    class="tui-input"
+                    class="tui-input grow-input"
                     placeholder="Contributor name..."
                     bind:value={contribName}
-                    onkeydown={(e) => {
+                    onkeydown={(e: KeyboardEvent): void => {
                         if (e.key === "Enter") {
                             e.preventDefault();
                             addContributor();
                         }
                     }}
                 />
-                <select
-                    class="tui-input"
-                    bind:value={contribRole}
-                >
-                    <option value="editor">editor</option>
-                    <option value="illustrator">illustrator</option>
-                    <option value="translator">translator</option>
-                    <option value="contributor">contributor</option>
-                </select>
+                <TuiSelect
+                    ariaLabel="Contributor role"
+                    value={contribRole}
+                    options={contributorRoleOptions}
+                    openUp={true}
+                    onChange={(next: string): void => {
+                        contribRole = next as ContributorRole;
+                    }}
+                />
                 <button
                     type="button"
                     class="tui-btn"
                     onclick={addContributor}
                 >
-                    [+ add]
+                    Add
                 </button>
             </div>
         </fieldset>
@@ -548,14 +626,14 @@
                 class="tui-btn"
                 onclick={onClose}
             >
-                [cancel]
+                Cancel
             </button>
             <button
                 type="submit"
                 class="tui-btn accent"
                 disabled={isSubmitting}
             >
-                {isSubmitting ? "[saving...]" : "[save book]"}
+                {isSubmitting ? "Saving..." : "Save Book"}
             </button>
         </footer>
     </form>
@@ -577,11 +655,13 @@
         max-height: 90vh;
         overflow-y: auto;
         background: var(--bg);
-        border: 1px solid var(--accent);
+        border: 1px solid var(--border-strong, var(--border));
+        border-radius: 4px;
         padding: 1.25rem;
         display: flex;
         flex-direction: column;
         gap: 0.9rem;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
     }
     .modal-header,
     .modal-actions {
@@ -589,16 +669,26 @@
         justify-content: space-between;
         align-items: center;
     }
+    .modal-header {
+        padding-bottom: 0.65rem;
+        border-bottom: 1px solid var(--border);
+    }
+    .modal-actions {
+        padding-top: 0.65rem;
+        border-top: 1px solid var(--border);
+    }
     h2 {
         margin: 0;
-        font-size: 1.1rem;
-        color: var(--accent);
+        font-size: 1rem;
+        font-weight: 600;
+        color: var(--fg);
     }
     .field {
         display: flex;
         flex-direction: column;
         gap: 0.3rem;
-        font-size: 0.9rem;
+        font-size: 0.84rem;
+        color: var(--fg-muted);
     }
     .field-row,
     .inline-row {
@@ -607,24 +697,28 @@
         align-items: center;
         gap: 0.5rem;
     }
+    .grow-input {
+        flex: 1;
+        min-width: 10rem;
+    }
     .grid-2 {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 0.6rem;
+        gap: 0.65rem;
     }
     .grid-3 {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 0.6rem;
+        gap: 0.65rem;
     }
     .file-label {
         color: var(--info);
-        font-size: 0.85rem;
+        font-size: 0.84rem;
         word-break: break-all;
     }
     .muted {
         color: var(--fg-muted);
-        font-size: 0.85rem;
+        font-size: 0.82rem;
     }
     .chip-wrap {
         display: flex;
@@ -632,33 +726,43 @@
         gap: 0.35rem;
     }
     .chip {
-        background: var(--bg-elev);
-        color: var(--fg);
+        background: var(--bg-alt);
+        color: var(--fg-muted);
         border: 1px solid var(--border);
-        padding: 0.15rem 0.5rem;
+        border-radius: 3px;
+        padding: 0.2rem 0.55rem;
         font-family: inherit;
+        font-size: 0.82rem;
         cursor: pointer;
+    }
+    .chip:hover {
+        color: var(--fg);
+        border-color: var(--border-strong, var(--border));
     }
     .chip.selected {
         border-color: var(--accent);
         color: var(--accent);
+        background: color-mix(in srgb, var(--accent) 10%, var(--bg-alt));
     }
     .meta-fieldset {
         border: 1px solid var(--border);
+        border-radius: 3px;
         padding: 0.75rem;
         display: flex;
         flex-direction: column;
-        gap: 0.5rem;
+        gap: 0.55rem;
     }
     legend {
         color: var(--fg-muted);
         padding: 0 0.35rem;
-        font-size: 0.85rem;
+        font-size: 0.82rem;
     }
     .error-banner {
-        background: var(--danger);
-        color: var(--bg);
+        background: color-mix(in srgb, var(--danger) 14%, var(--bg-alt));
+        border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--border));
+        border-radius: 3px;
+        color: var(--danger);
         padding: 0.45rem 0.75rem;
-        font-weight: bold;
+        font-size: 0.86rem;
     }
 </style>

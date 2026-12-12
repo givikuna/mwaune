@@ -132,6 +132,18 @@ export interface ExtractedMetadata {
     readonly file_type: FileType;
 }
 
+export interface BookChapter {
+    readonly index: number;
+    readonly title: string;
+    readonly html:  string;
+}
+
+export interface CalmPageContent {
+    readonly page:       number;
+    readonly paragraphs: readonly string[];
+    readonly images:     readonly string[];
+}
+
 // ---------- filters ----------
 
 export interface FilterOptions {
@@ -161,17 +173,18 @@ export interface AddBookPayload {
 }
 
 export interface UpdateBookPayload {
-    readonly title:         Option<string>;
-    readonly authors:       Option<readonly string[]>;
-    readonly contributors:  Option<readonly Contributor[]>;
-    readonly genres:        Option<readonly string[]>;
-    readonly language:      Option<string>;
-    readonly year:          Option<number>;
-    readonly pages:         Option<number>;
-    readonly book_type:     Option<BookType>;
-    readonly academic_meta: Option<AcademicMetadata>;
-    readonly read:          Option<boolean>;
-    readonly progress:      Option<Progress>;
+    readonly title:             Option<string>;
+    readonly authors:           Option<readonly string[]>;
+    readonly contributors:      Option<readonly Contributor[]>;
+    readonly genres:            Option<readonly string[]>;
+    readonly language:          Option<string>;
+    readonly year:              Option<Option<number>>;
+    readonly pages:             Option<Option<number>>;
+    readonly book_type:         Option<BookType>;
+    readonly academic_meta:     Option<Option<AcademicMetadata>>;
+    readonly cover_source_path: Option<Option<string>>;
+    readonly read:              Option<boolean>;
+    readonly progress:          Option<Progress>;
 }
 
 export interface AddNoteParams {

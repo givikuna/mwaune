@@ -1,16 +1,21 @@
 :root,
 [data-theme="gruvbox"] {
-    --bg: #282828;
-    --bg-alt: #1d2021;
-    --bg-elev: #3c3836;
-    --fg: #ebdbb2;
-    --fg-muted: #a89984;
-    --accent: #d79921;
-    --accent-2: #98971a;
-    --info: #458588;
-    --danger: #cc241d;
-    --border: #504945;
-    --pdf-themed-filter: invert(0.88) hue-rotate(180deg) sepia(0.22) contrast(0.92);
+    color-scheme: dark;
+    --bg: #262626;
+    --bg-alt: #1f1f1e;
+    --bg-elev: #302e2c;
+    --fg: #d8c3a0;
+    --fg-muted: #8f8172;
+    --accent: #d8a657;
+    --accent-2: #7ea99b;
+    --info: #93a4b0;
+    --rose: #d3869b;
+    --rust: #a95228;
+    --danger: #e86a62;
+    --border: #3d3935;
+    --border-strong: #58514a;
+    --pdf-themed-filter: invert(0.86) hue-rotate(180deg) sepia(0.24)
+        contrast(0.9);
 }
 
 [data-theme="adwaita"] {
@@ -52,7 +57,8 @@
     --info: #8caaee;
     --danger: #e78284;
     --border: #51576d;
-    --pdf-themed-filter: invert(0.84) hue-rotate(190deg) saturate(0.85) contrast(0.9);
+    --pdf-themed-filter: invert(0.84) hue-rotate(190deg) saturate(0.85)
+        contrast(0.9);
 }
 
 [data-theme="catppuccin-macchiato"] {
@@ -66,7 +72,8 @@
     --info: #8aadf4;
     --danger: #ed8796;
     --border: #494d64;
-    --pdf-themed-filter: invert(0.86) hue-rotate(195deg) saturate(0.85) contrast(0.92);
+    --pdf-themed-filter: invert(0.86) hue-rotate(195deg) saturate(0.85)
+        contrast(0.92);
 }
 
 [data-theme="catppuccin-mocha"] {
@@ -80,7 +87,8 @@
     --info: #89b4fa;
     --danger: #f38ba8;
     --border: #45475a;
-    --pdf-themed-filter: invert(0.88) hue-rotate(195deg) saturate(0.82) contrast(0.92);
+    --pdf-themed-filter: invert(0.88) hue-rotate(195deg) saturate(0.82)
+        contrast(0.92);
 }
 
 [data-theme="nordic"] {
@@ -94,7 +102,8 @@
     --info: #81a1c1;
     --danger: #bf616a;
     --border: #4c566a;
-    --pdf-themed-filter: invert(0.85) hue-rotate(185deg) saturate(0.75) contrast(0.92);
+    --pdf-themed-filter: invert(0.85) hue-rotate(185deg) saturate(0.75)
+        contrast(0.92);
 }
 
 [data-theme="tokyo-night"] {
@@ -108,5 +117,6 @@
     --info: #7dcfff;
     --danger: #f7768e;
     --border: #414868;
-    --pdf-themed-filter: invert(0.89) hue-rotate(195deg) saturate(0.9) contrast(0.93);
+    --pdf-themed-filter: invert(0.89) hue-rotate(195deg) saturate(0.9)
+        contrast(0.93);
 }

@@ -6,6 +6,7 @@ import type {
     Book,
     BookType,
     FilterOptions,
+    UpdateBookPayload,
     ReadStatus,
 } from "./types";
 
@@ -142,11 +143,11 @@ export const suggestAuthors: (
     const trimmed: string = input.trim();
     if (!trimmed) return [];
 
-    const genreSet: Set<String> = new Set(
-        selectedGenres.map((g) => g.toLowerCase()),
+    const genreSet: ReadonlySet<string> = new Set<string>(
+        selectedGenres.map((g: string): string => g.toLowerCase()),
     );
-    const excluded: Set<String> = new Set(
-        alreadyAdded.map((a) => a.toLowerCase()),
+    const excluded: ReadonlySet<string> = new Set<string>(
+        alreadyAdded.map((a: string): string => a.toLowerCase()),
     );
 
     const authorStats = library.reduce<ReadonlyMap<string, number>>(
@@ -296,4 +297,19 @@ export const buildAcademicMeta = (fields: {
     };
 
     return Object.values(meta).some(O.isSome) ? O.some(meta) : O.none;
+};
+
+export const emptyUpdateBookPayload: UpdateBookPayload = {
+    title:             O.none,
+    authors:           O.none,
+    contributors:      O.none,
+    genres:            O.none,
+    language:          O.none,
+    year:              O.none,
+    pages:             O.none,
+    book_type:         O.none,
+    academic_meta:     O.none,
+    cover_source_path: O.none,
+    read:              O.none,
+    progress:          O.none,
 };

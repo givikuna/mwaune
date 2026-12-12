@@ -1,12 +1,17 @@
 <script lang="ts">
-    import { onDestroy, onMount, tick } from "svelte";
+    import { onDestroy, onMount, tick, untrack } from "svelte";
     import * as pdfjsLib from "pdfjs-dist";
-    import type { PDFDocumentLoadingTask, PDFDocumentProxy } from "pdfjs-dist";
+    import type {
+        PDFDocumentLoadingTask,
+        PDFDocumentProxy,
+        PDFPageProxy,
+    } from "pdfjs-dist";
     import * as E from "fp-ts/Either";
     import * as O from "fp-ts/Option";
     import {
         addNote,
         deleteNote,
+        getBookChapters,
         getNotes,
         readBookBytes,
         setPdfDarkMode,
@@ -19,14 +24,19 @@
         normalizeClientRects,
         notesForPage,
     } from "../lib/highlights";
+    import { extractCalmPage } from "../lib/pdfCalm";
     import NoteList from "./NoteList.svelte";
     import NotePopover, { type PopoverMode } from "./NotePopover.svelte";
     import type {
+        AppError,
         Book,
+        BookChapter,
+        CalmPageContent,
         HighlightColor,
         HighlightRect,
         Note,
         PdfDarkMode,
+        Progress,
     } from "../lib/types";
 
     pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -34,7 +44,11 @@
         import.meta.url,
     ).toString();
 
-    const SCALE = 1.4;
+    const MIN_SCALE: number = 0.7;
+    const MAX_SCALE: number = 2.6;
+    const SCALE_STEP: number = 0.2;
+    const DEFAULT_SCALE: number = 1.4;
+    const PAGE_BUFFER: number = 2;
 
     interface PendingSelection {
         readonly page:  number;
@@ -42,73 +56,183 @@
         readonly rects: readonly HighlightRect[];
     }
 
-    interface Props {
-        book:            Book;
-        calmModeDefault: boolean;
-        onBack:          () => void;
+    interface PageSize {
+        readonly width:  number;
+        readonly height: number;
     }
 
-    let { book, calmModeDefault, onBack }: Props = $props();
+    interface Props {
+        readonly book:              Book;
+        readonly calmModeDefault:   boolean;
+        readonly onBack:            () => void;
+        readonly onProgressSaved:   (progress: Progress) => void;
+        readonly onDarkModeChanged: (mode: PdfDarkMode) => void;
+    }
+
+    let {
+        book,
+        calmModeDefault,
+        onBack,
+        onProgressSaved,
+        onDarkModeChanged,
+    }: Props = $props();
+
+    const isPdf: boolean = $derived(book.file_type === "pdf");
 
     let loadingTask: PDFDocumentLoadingTask | null = null;
-    let pdfDoc = $state<PDFDocumentProxy | null>(null);
-    let totalPages = $state(0);
-    let currentPage = $state(Math.max(1, book.progress.page));
-    let lastSavedPage = $state(book.progress.page);
-    let darkMode = $state<PdfDarkMode>(book.pdf_dark_mode);
-    let calmMode = $state(calmModeDefault);
-    let calmPages = $state<readonly string[]>([]);
-    let notes = $state<readonly Note[]>([]);
-    let viewerError = $state<string | null>(null);
+    let pdfDoc: PDFDocumentProxy | null = $state<PDFDocumentProxy | null>(null);
+    let defaultPageSize: PageSize = $state({ width: 820, height: 1060 });
+    let scale: number = $state(DEFAULT_SCALE);
 
-    let highlightMode = $state(false);
-    let showNotesSidebar = $state(false);
-    let defaultColor = $state<HighlightColor>("yellow");
-    let popover = $state<PopoverMode | null>(null);
-    let pendingSelection = $state<PendingSelection | null>(null);
+    let chapters: readonly BookChapter[] = $state([]);
+    let isLoadingBook: boolean = $state(true);
+
+    let totalPages: number = $state(0);
+
+    let currentPage: number = $state(
+        untrack((): number => Math.max(1, book.progress.page)),
+    );
+    let lastSavedPage: number = $state(
+        untrack((): number => book.progress.page),
+    );
+    let darkMode: PdfDarkMode = $state(
+        untrack((): PdfDarkMode => book.pdf_dark_mode),
+    );
+    let calmMode: boolean = $state(untrack((): boolean => calmModeDefault));
+
+    let calmCache: Readonly<Record<number, CalmPageContent>> = $state({});
+    let calmInFlight: Set<number> = new Set<number>();
+
+    let notes: readonly Note[] = $state([]);
+    let viewerError: string | null = $state<string | null>(null);
+
+    let highlightMode: boolean = $state<boolean>(false);
+    let showNotesSidebar: boolean = $state<boolean>(false);
+    let defaultColor: HighlightColor = $state<HighlightColor>("yellow");
+    let popover: PopoverMode | null = $state<PopoverMode | null>(null);
+    let pendingSelection: PendingSelection | null =
+        $state<PendingSelection | null>(null);
+
+    let viewportRef: HTMLDivElement | null = $state<HTMLDivElement | null>(
+        null,
+    );
 
     let canvasRefs: (HTMLCanvasElement | null)[] = [];
     let textLayerRefs: (HTMLDivElement | null)[] = [];
     let pageWrapRefs: (HTMLElement | null)[] = [];
+    let renderedPages: Set<number> = new Set<number>();
+    let renderingPages: Set<number> = new Set<number>();
+    let pageObserver: IntersectionObserver | null = null;
     let progressTimer: ReturnType<typeof setInterval> | null = null;
-    let renderGeneration = 0;
+    let renderGeneration: number = 0;
 
-    const activeNoteId = $derived(
+    const activeNoteId: string | null = $derived(
         popover?.kind === "view" ? popover.note.id : null,
     );
 
-    const persistProgressIfDirty = async (): Promise<void> => {
-        if (currentPage === lastSavedPage) return;
-        const res = await updateProgress(book.id, currentPage)();
+    const activeChapter: BookChapter | undefined = $derived(
+        !isPdf ? chapters[currentPage - 1] : undefined,
+    );
+
+    const persistProgressIfDirty: () => Promise<void> =
+        async (): Promise<void> => {
+            if (currentPage === lastSavedPage || totalPages === 0) {
+                return;
+            }
+            const res: E.Either<AppError, Progress> = await updateProgress(
+                book.id,
+                currentPage,
+            )();
+            if (E.isRight(res)) {
+                lastSavedPage = currentPage;
+                onProgressSaved(res.right);
+            }
+        };
+
+    const handleBack: () => Promise<void> = async (): Promise<void> => {
+        await persistProgressIfDirty();
+        onBack();
+    };
+
+    const changeDarkMode: (next: PdfDarkMode) => Promise<void> = async (
+        next: PdfDarkMode,
+    ): Promise<void> => {
+        darkMode = next;
+        const res: E.Either<AppError, void> = await setPdfDarkMode(
+            book.id,
+            next,
+        )();
         if (E.isRight(res)) {
-            lastSavedPage = currentPage;
+            onDarkModeChanged(next);
         }
     };
 
-    const changeDarkMode = async (next: PdfDarkMode): Promise<void> => {
-        darkMode = next;
-        await setPdfDarkMode(book.id, next)();
+    const ensureCalmPageLoaded: (pageNum: number) => Promise<void> = async (
+        pageNum: number,
+    ): Promise<void> => {
+        const doc: PDFDocumentProxy | null = pdfDoc;
+        if (
+            !doc
+            || pageNum < 1
+            || pageNum > doc.numPages
+            || calmCache[pageNum]
+            || calmInFlight.has(pageNum)
+        ) {
+            return;
+        }
+        calmInFlight.add(pageNum);
+        try {
+            const content: CalmPageContent = await extractCalmPage(
+                doc,
+                pageNum,
+            );
+            calmCache = { ...calmCache, [pageNum]: content };
+        } finally {
+            calmInFlight.delete(pageNum);
+        }
     };
 
-    const renderPdfPages = async (doc: PDFDocumentProxy): Promise<void> => {
-        const gen = ++renderGeneration;
-        await tick();
+    const renderSinglePdfPage: (
+        doc: PDFDocumentProxy,
+        pageNum: number,
+        gen: number,
+    ) => Promise<void> = async (
+        doc: PDFDocumentProxy,
+        pageNum: number,
+        gen: number,
+    ): Promise<void> => {
+        if (
+            gen !== renderGeneration
+            || pageNum < 1
+            || pageNum > doc.numPages
+            || renderedPages.has(pageNum)
+            || renderingPages.has(pageNum)
+        ) {
+            return;
+        }
 
-        for (let p = 1; p <= doc.numPages; p++) {
-            if (gen !== renderGeneration) return;
+        const canvas: HTMLCanvasElement | null | undefined =
+            canvasRefs[pageNum - 1];
+        const textLayerEl: HTMLDivElement | null | undefined =
+            textLayerRefs[pageNum - 1];
+        if (!canvas) {
+            return;
+        }
 
-            const canvas = canvasRefs[p - 1];
-            const textLayerEl = textLayerRefs[p - 1];
-            if (!canvas) continue;
+        renderingPages.add(pageNum);
+        try {
+            const page: PDFPageProxy = await doc.getPage(pageNum);
+            if (gen !== renderGeneration) {
+                return;
+            }
 
-            const page = await doc.getPage(p);
-            if (gen !== renderGeneration) return;
-
-            const viewport = page.getViewport({ scale: SCALE });
+            const viewport: ReturnType<PDFPageProxy["getViewport"]> =
+                page.getViewport({ scale });
             canvas.width = viewport.width;
             canvas.height = viewport.height;
 
-            const ctx = canvas.getContext("2d");
+            const ctx: CanvasRenderingContext2D | null =
+                canvas.getContext("2d");
             if (ctx) {
                 await page.render({ canvasContext: ctx, viewport, canvas })
                     .promise;
@@ -116,48 +240,153 @@
 
             if (textLayerEl && gen === renderGeneration) {
                 textLayerEl.replaceChildren();
-                const textContent = await page.getTextContent();
-                if (gen !== renderGeneration) return;
-
-                const textLayer = new pdfjsLib.TextLayer({
+                const textContent: Awaited<
+                    ReturnType<PDFPageProxy["getTextContent"]>
+                > = await page.getTextContent();
+                if (gen !== renderGeneration) {
+                    return;
+                }
+                const textLayer: pdfjsLib.TextLayer = new pdfjsLib.TextLayer({
                     textContentSource: textContent,
                     container:         textLayerEl,
                     viewport,
                 });
                 await textLayer.render();
             }
+
+            if (gen === renderGeneration) {
+                renderedPages.add(pageNum);
+            }
+        } finally {
+            renderingPages.delete(pageNum);
         }
     };
 
-    const extractCalmText = async (
-        doc: PDFDocumentProxy,
-    ): Promise<readonly string[]> =>
-        Promise.all(
-            Array.from({ length: doc.numPages }, async (_, idx) => {
-                const page = await doc.getPage(idx + 1);
-                const textContent = await page.getTextContent();
-                return textContent.items
-                    .map((item) => ("str" in item ? item.str : ""))
-                    .join(" ");
-            }),
+    const renderWindowAround: (centerPage: number) => void = (
+        centerPage: number,
+    ): void => {
+        const doc: PDFDocumentProxy | null = pdfDoc;
+        if (!doc) {
+            return;
+        }
+        const gen: number = renderGeneration;
+        const lo: number = Math.max(1, centerPage - PAGE_BUFFER);
+        const hi: number = Math.min(doc.numPages, centerPage + PAGE_BUFFER);
+
+        for (let p: number = lo; p <= hi; p += 1) {
+            if (calmMode) {
+                void ensureCalmPageLoaded(p);
+            } else {
+                void renderSinglePdfPage(doc, p, gen);
+            }
+        }
+    };
+
+    const setupPageObserver: () => Promise<void> = async (): Promise<void> => {
+        pageObserver?.disconnect();
+        await tick();
+
+        if (!viewportRef || !isPdf || totalPages === 0) {
+            return;
+        }
+
+        const observer: IntersectionObserver = new IntersectionObserver(
+            (entries: IntersectionObserverEntry[]): void => {
+                let bestPage: number | null = null;
+                let bestRatio: number = 0;
+
+                for (const entry of entries) {
+                    const raw: string | undefined = (
+                        entry.target as HTMLElement
+                    ).dataset["page"];
+                    const pageNum: number = raw
+                        ? Number.parseInt(raw, 10)
+                        : Number.NaN;
+                    if (!Number.isFinite(pageNum)) {
+                        continue;
+                    }
+
+                    if (entry.isIntersecting) {
+                        renderWindowAround(pageNum);
+                        if (entry.intersectionRatio > bestRatio) {
+                            bestRatio = entry.intersectionRatio;
+                            bestPage = pageNum;
+                        }
+                    }
+                }
+
+                if (bestPage !== null) {
+                    currentPage = bestPage;
+                }
+            },
+            {
+                root:       viewportRef,
+                rootMargin: "350px 0px",
+                threshold:  [0.05, 0.25, 0.5, 0.75],
+            },
         );
 
-    const capturePageSelection = (pageNum: number): void => {
-        const selection = window.getSelection();
+        for (let i: number = 0; i < totalPages; i += 1) {
+            const el: HTMLElement | null | undefined = pageWrapRefs[i];
+            if (el) {
+                observer.observe(el);
+            }
+        }
+
+        pageObserver = observer;
+        renderWindowAround(currentPage);
+    };
+
+    const scrollToPage: (pageNum: number, behavior?: ScrollBehavior) => void = (
+        pageNum: number,
+        behavior: ScrollBehavior = "smooth",
+    ): void => {
+        const clamped: number = Math.max(1, Math.min(totalPages, pageNum));
+        currentPage = clamped;
+
+        if (!isPdf) {
+            viewportRef?.scrollTo({ top: 0, behavior });
+            return;
+        }
+
+        const el: HTMLElement | null | undefined = pageWrapRefs[clamped - 1];
+        el?.scrollIntoView({ behavior, block: "start" });
+        renderWindowAround(clamped);
+    };
+
+    const adjustZoom: (delta: number) => void = (delta: number): void => {
+        const next: number = Number(
+            Math.max(MIN_SCALE, Math.min(MAX_SCALE, scale + delta)).toFixed(2),
+        );
+        if (next === scale) {
+            return;
+        }
+        scale = next;
+    };
+
+    const resetZoom: () => void = (): void => {
+        scale = DEFAULT_SCALE;
+    };
+
+    const capturePageSelection: (pageNum: number) => void = (
+        pageNum: number,
+    ): void => {
+        const selection: Selection | null = window.getSelection();
         if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
             pendingSelection = null;
             return;
         }
 
-        const quote = selection.toString().replace(/\s+/g, " ").trim();
+        const quote: string = selection.toString().replace(/\s+/g, " ").trim();
         if (!quote) {
             pendingSelection = null;
             return;
         }
 
-        const pageEl = pageWrapRefs[pageNum - 1];
+        const pageEl: HTMLElement | null | undefined =
+            pageWrapRefs[pageNum - 1];
         const rects: readonly HighlightRect[] =
-            !calmMode && pageEl
+            isPdf && !calmMode && pageEl
                 ? mergeLineRects(
                       normalizeClientRects(
                           Array.from(selection.getRangeAt(0).getClientRects()),
@@ -183,8 +412,10 @@
         }
     };
 
-    const openSelectionPopover = (): void => {
-        if (!pendingSelection) return;
+    const openSelectionPopover: () => void = (): void => {
+        if (!pendingSelection) {
+            return;
+        }
         popover = {
             kind:  "create",
             page:  pendingSelection.page,
@@ -195,26 +426,42 @@
         window.getSelection()?.removeAllRanges();
     };
 
-    const handlePageClick = (pageNum: number, e: MouseEvent): void => {
-        const selection = window.getSelection();
-        if (selection && !selection.isCollapsed) return;
+    const handlePageClick: (pageNum: number, e: MouseEvent) => void = (
+        pageNum: number,
+        e: MouseEvent,
+    ): void => {
+        const selection: Selection | null = window.getSelection();
+        if (selection && !selection.isCollapsed) {
+            return;
+        }
 
-        const pageEl = pageWrapRefs[pageNum - 1];
-        if (!pageEl) return;
+        const pageEl: HTMLElement | null | undefined =
+            pageWrapRefs[pageNum - 1];
+        if (!pageEl) {
+            return;
+        }
 
-        const rect = pageEl.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return;
+        const rect: DOMRect = pageEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) {
+            return;
+        }
 
-        const nx = (e.clientX - rect.left) / rect.width;
-        const ny = (e.clientY - rect.top) / rect.height;
-        const hit = findNoteAtPoint(notes, pageNum, nx, ny);
+        const nx: number = (e.clientX - rect.left) / rect.width;
+        const ny: number = (e.clientY - rect.top) / rect.height;
+        const hit: O.Option<Note> = findNoteAtPoint(notes, pageNum, nx, ny);
 
         if (O.isSome(hit)) {
             popover = { kind: "view", note: hit.value };
         }
     };
 
-    const handleSaveNote = async (params: {
+    const handleSaveNote: (params: {
+        readonly page:  number;
+        readonly quote: O.Option<string>;
+        readonly text:  string;
+        readonly color: HighlightColor;
+        readonly rects: readonly HighlightRect[];
+    }) => Promise<void> = async (params: {
         readonly page:  number;
         readonly quote: O.Option<string>;
         readonly text:  string;
@@ -222,7 +469,7 @@
         readonly rects: readonly HighlightRect[];
     }): Promise<void> => {
         defaultColor = params.color;
-        const res = await addNote({
+        const res: E.Either<AppError, Note> = await addNote({
             bookId: book.id,
             page:   params.page,
             quote:  params.quote,
@@ -240,10 +487,15 @@
         }
     };
 
-    const handleDeleteNote = async (noteId: string): Promise<void> => {
-        const res = await deleteNote(book.id, noteId)();
+    const handleDeleteNote: (noteId: string) => Promise<void> = async (
+        noteId: string,
+    ): Promise<void> => {
+        const res: E.Either<AppError, void> = await deleteNote(
+            book.id,
+            noteId,
+        )();
         if (E.isRight(res)) {
-            notes = notes.filter((n) => n.id !== noteId);
+            notes = notes.filter((n: Note): boolean => n.id !== noteId);
             if (popover?.kind === "view" && popover.note.id === noteId) {
                 popover = null;
             }
@@ -252,17 +504,20 @@
         }
     };
 
-    const jumpToNote = (note: Note): void => {
-        currentPage = note.page;
+    const jumpToNote: (note: Note) => void = (note: Note): void => {
         popover = { kind: "view", note };
-        const el = pageWrapRefs[note.page - 1];
-        el?.scrollIntoView({ behavior: "smooth", block: "start" });
+        scrollToPage(note.page, "smooth");
     };
 
-    const handleKeydown = (e: KeyboardEvent): void => {
+    const handleKeydown: (e: KeyboardEvent) => void = (
+        e: KeyboardEvent,
+    ): void => {
         if (
             e.target instanceof HTMLInputElement
             || e.target instanceof HTMLTextAreaElement
+            || e.ctrlKey
+            || e.metaKey
+            || e.altKey
         ) {
             return;
         }
@@ -271,9 +526,52 @@
             if (popover) {
                 popover = null;
             } else {
-                onBack();
+                void handleBack();
             }
-        } else if (e.key === "c") {
+        } else if (e.key === "j" || e.key === "ArrowDown") {
+            e.preventDefault();
+            viewportRef?.scrollBy({ top: 120, behavior: "smooth" });
+        } else if (e.key === "k" || e.key === "ArrowUp") {
+            e.preventDefault();
+            viewportRef?.scrollBy({ top: -120, behavior: "smooth" });
+        } else if (e.key === "PageDown" || e.key === " ") {
+            e.preventDefault();
+            if (isPdf) {
+                scrollToPage(currentPage + 1);
+            } else {
+                viewportRef?.scrollBy({
+                    top:      viewportRef.clientHeight * 0.85,
+                    behavior: "smooth",
+                });
+            }
+        } else if (e.key === "PageUp") {
+            e.preventDefault();
+            if (isPdf) {
+                scrollToPage(currentPage - 1);
+            } else {
+                viewportRef?.scrollBy({
+                    top:      -viewportRef.clientHeight * 0.85,
+                    behavior: "smooth",
+                });
+            }
+        } else if (e.key === "g") {
+            scrollToPage(1);
+        } else if (e.key === "G") {
+            scrollToPage(totalPages);
+        } else if (e.key === "[" && !isPdf) {
+            scrollToPage(currentPage - 1);
+        } else if (e.key === "]" && !isPdf) {
+            scrollToPage(currentPage + 1);
+        } else if ((e.key === "+" || e.key === "=") && isPdf && !calmMode) {
+            e.preventDefault();
+            adjustZoom(SCALE_STEP);
+        } else if (e.key === "-" && isPdf && !calmMode) {
+            e.preventDefault();
+            adjustZoom(-SCALE_STEP);
+        } else if (e.key === "0" && isPdf && !calmMode) {
+            e.preventDefault();
+            resetZoom();
+        } else if (e.key === "c" && isPdf) {
             calmMode = !calmMode;
         } else if (e.key === "m") {
             showNotesSidebar = !showNotesSidebar;
@@ -297,56 +595,110 @@
                               rects: [],
                           };
             }
-        } else if (e.key === "d") {
+        } else if (e.key === "d" && isPdf) {
             const order: readonly PdfDarkMode[] = [
                 "default",
                 "standard-dark",
                 "themed-dark",
             ];
-            const next = order[(order.indexOf(darkMode) + 1) % order.length];
-            if (next) void changeDarkMode(next);
+            const next: PdfDarkMode | undefined =
+                order[(order.indexOf(darkMode) + 1) % order.length];
+            if (next) {
+                void changeDarkMode(next);
+            }
         }
     };
 
+    // Re-bind observer and re-render visible PDF pages when calmMode or zoom changes
     $effect(() => {
-        if (!calmMode && pdfDoc) {
-            void renderPdfPages(pdfDoc);
-        }
-    });
-
-    onMount(async () => {
-        const bytesResult = await readBookBytes(book.id)();
-        if (E.isLeft(bytesResult)) {
-            viewerError = bytesResult.left.message;
+        const _calm: boolean = calmMode;
+        const _scale: number = scale;
+        const doc: PDFDocumentProxy | null = pdfDoc;
+        if (!doc || !isPdf) {
             return;
         }
 
-        loadingTask = pdfjsLib.getDocument({
-            data: new Uint8Array(bytesResult.right),
-        });
-        const doc = await loadingTask.promise;
-        pdfDoc = doc;
-        totalPages = doc.numPages;
+        renderGeneration += 1;
+        renderedPages = new Set<number>();
+        renderingPages = new Set<number>();
+        void _calm;
+        void _scale;
 
-        const notesResult = await getNotes(book.id)();
+        void doc.getPage(1).then((p1: PDFPageProxy): void => {
+            const vp: ReturnType<PDFPageProxy["getViewport"]> = p1.getViewport({
+                scale,
+            });
+            defaultPageSize = { width: vp.width, height: vp.height };
+            void setupPageObserver();
+        });
+    });
+
+    onMount(async (): Promise<void> => {
+        const notesResult: E.Either<AppError, readonly Note[]> = await getNotes(
+            book.id,
+        )();
         if (E.isRight(notesResult)) {
             notes = notesResult.right;
         }
 
-        calmPages = await extractCalmText(doc);
-        if (!calmMode) {
-            await renderPdfPages(doc);
+        if (isPdf) {
+            const bytesResult: E.Either<AppError, ArrayBuffer> =
+                await readBookBytes(book.id)();
+            if (E.isLeft(bytesResult)) {
+                viewerError = bytesResult.left.message;
+                isLoadingBook = false;
+                return;
+            }
+
+            loadingTask = pdfjsLib.getDocument({
+                data: new Uint8Array(bytesResult.right),
+            });
+            const doc: PDFDocumentProxy = await loadingTask.promise;
+            const firstPage: PDFPageProxy = await doc.getPage(1);
+            const vp: ReturnType<PDFPageProxy["getViewport"]> =
+                firstPage.getViewport({ scale });
+
+            defaultPageSize = { width: vp.width, height: vp.height };
+            pdfDoc = doc;
+            totalPages = doc.numPages;
+            currentPage = Math.max(
+                1,
+                Math.min(doc.numPages, book.progress.page || 1),
+            );
+            isLoadingBook = false;
+
+            await setupPageObserver();
+            if (currentPage > 1) {
+                scrollToPage(currentPage, "instant");
+            }
+        } else {
+            const chaptersResult: E.Either<AppError, readonly BookChapter[]> =
+                await getBookChapters(book.id)();
+            if (E.isLeft(chaptersResult)) {
+                viewerError = chaptersResult.left.message;
+                isLoadingBook = false;
+                return;
+            }
+            chapters = chaptersResult.right;
+            totalPages = chaptersResult.right.length;
+            currentPage = Math.max(
+                1,
+                Math.min(totalPages, book.progress.page || 1),
+            );
+            isLoadingBook = false;
         }
 
-        progressTimer = setInterval(
-            () => void persistProgressIfDirty(),
-            20_000,
-        );
+        progressTimer = setInterval((): void => {
+            void persistProgressIfDirty();
+        }, 20_000);
     });
 
-    onDestroy(() => {
-        renderGeneration++;
-        if (progressTimer) clearInterval(progressTimer);
+    onDestroy((): void => {
+        renderGeneration += 1;
+        pageObserver?.disconnect();
+        if (progressTimer) {
+            clearInterval(progressTimer);
+        }
         void persistProgressIfDirty();
         void loadingTask?.destroy();
     });
@@ -359,11 +711,15 @@
         <button
             type="button"
             class="tui-btn"
-            onclick={onBack}
+            onclick={(): void => {
+                void handleBack();
+            }}
         >
             [← back (Esc)]
         </button>
-        <span class="title">{book.title} — p.{currentPage}/{totalPages}</span>
+        <span class="title">
+            {book.title} — {isPdf ? "p." : "ch."}{currentPage}/{totalPages}
+        </span>
 
         <div class="controls">
             {#if pendingSelection}
@@ -380,61 +736,123 @@
                 type="button"
                 class="tui-btn"
                 class:active={highlightMode}
-                onclick={() => (highlightMode = !highlightMode)}
+                onclick={(): void => {
+                    highlightMode = !highlightMode;
+                }}
             >
                 [highlight: {highlightMode ? "ON" : "OFF"}]
             </button>
 
+            {#if isPdf}
+                <button
+                    type="button"
+                    class="tui-btn"
+                    class:active={calmMode}
+                    onclick={(): void => {
+                        calmMode = !calmMode;
+                    }}
+                >
+                    [calm: {calmMode ? "ON" : "OFF"}]
+                </button>
+
+                {#if !calmMode}
+                    <span
+                        class="zoom-group"
+                        role="group"
+                        aria-label="Zoom"
+                    >
+                        <button
+                            type="button"
+                            class="tui-btn"
+                            onclick={(): void => adjustZoom(-SCALE_STEP)}
+                        >
+                            [-]
+                        </button>
+                        <button
+                            type="button"
+                            class="tui-btn"
+                            onclick={resetZoom}
+                        >
+                            [{Math.round((scale / DEFAULT_SCALE) * 100)}%]
+                        </button>
+                        <button
+                            type="button"
+                            class="tui-btn"
+                            onclick={(): void => adjustZoom(SCALE_STEP)}
+                        >
+                            [+]
+                        </button>
+                    </span>
+
+                    <span
+                        class="dark-group"
+                        role="group"
+                        aria-label="PDF dark mode"
+                    >
+                        <button
+                            type="button"
+                            class="tui-btn"
+                            class:active={darkMode === "default"}
+                            onclick={(): void => {
+                                void changeDarkMode("default");
+                            }}
+                        >
+                            [default]
+                        </button>
+                        <button
+                            type="button"
+                            class="tui-btn"
+                            class:active={darkMode === "standard-dark"}
+                            onclick={(): void => {
+                                void changeDarkMode("standard-dark");
+                            }}
+                        >
+                            [dark]
+                        </button>
+                        <button
+                            type="button"
+                            class="tui-btn"
+                            class:active={darkMode === "themed-dark"}
+                            onclick={(): void => {
+                                void changeDarkMode("themed-dark");
+                            }}
+                        >
+                            [themed]
+                        </button>
+                    </span>
+                {/if}
+            {:else}
+                <span class="chapter-nav">
+                    <button
+                        type="button"
+                        class="tui-btn"
+                        disabled={currentPage <= 1}
+                        onclick={(): void => scrollToPage(currentPage - 1)}
+                    >
+                        [← prev (&#91;)]
+                    </button>
+                    <button
+                        type="button"
+                        class="tui-btn"
+                        disabled={currentPage >= totalPages}
+                        onclick={(): void => scrollToPage(currentPage + 1)}
+                    >
+                        [next (&#93;) →]
+                    </button>
+                </span>
+            {/if}
+
             <button
                 type="button"
                 class="tui-btn"
-                class:active={calmMode}
-                onclick={() => (calmMode = !calmMode)}
-            >
-                [calm: {calmMode ? "ON" : "OFF"}]
-            </button>
-
-            <span
-                class="dark-group"
-                role="group"
-                aria-label="PDF dark mode"
-            >
-                <button
-                    type="button"
-                    class="tui-btn"
-                    class:active={darkMode === "default"}
-                    onclick={() => changeDarkMode("default")}
-                >
-                    [default]
-                </button>
-                <button
-                    type="button"
-                    class="tui-btn"
-                    class:active={darkMode === "standard-dark"}
-                    onclick={() => changeDarkMode("standard-dark")}
-                >
-                    [dark]
-                </button>
-                <button
-                    type="button"
-                    class="tui-btn"
-                    class:active={darkMode === "themed-dark"}
-                    onclick={() => changeDarkMode("themed-dark")}
-                >
-                    [themed]
-                </button>
-            </span>
-
-            <button
-                type="button"
-                class="tui-btn"
-                onclick={() =>
-                    (popover = {
+                onclick={(): void => {
+                    popover = {
                         kind: "create",
                         page: currentPage,
                         quote: O.none,
                         rects: [],
-                    })}
+                    };
+                }}
             >
                 [+ note (n)]
             </button>
@@ -443,7 +861,9 @@
                 type="button"
                 class="tui-btn"
                 class:active={showNotesSidebar}
-                onclick={() => (showNotesSidebar = !showNotesSidebar)}
+                onclick={(): void => {
+                    showNotesSidebar = !showNotesSidebar;
+                }}
             >
                 [notes ({notes.length}) (m)]
             </button>
@@ -455,27 +875,59 @@
     {/if}
 
     <div class="viewer-body">
-        <div class="viewer-viewport">
+        <div
+            bind:this={viewportRef}
+            class="viewer-viewport"
+        >
             {#if popover}
                 <NotePopover
                     mode={popover}
                     {defaultColor}
                     onSave={handleSaveNote}
                     onDelete={handleDeleteNote}
-                    onClose={() => (popover = null)}
+                    onClose={(): void => {
+                        popover = null;
+                    }}
                 />
             {/if}
 
-            {#if calmMode}
+            {#if isLoadingBook}
+                <p class="loading-msg">Opening {book.title}...</p>
+            {:else if !isPdf}
+                {#if activeChapter}
+                    {@const chNotes = notesForPage(notes, activeChapter.index)}
+                    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+                    <article
+                        class="calm-reader chapter-reader"
+                        onmouseup={(): void =>
+                            capturePageSelection(activeChapter.index)}
+                    >
+                        <div class="page-marker">
+                            — {activeChapter.title} ({activeChapter.index}/{totalPages})
+                            {#if chNotes.length > 0}
+                                · {chNotes.length} note{chNotes.length === 1
+                                    ? ""
+                                    : "s"}
+                            {/if} —
+                        </div>
+                        <div class="chapter-html">
+                            {@html activeChapter.html}
+                        </div>
+                    </article>
+                {/if}
+            {:else if calmMode}
                 <article class="calm-reader">
-                    {#each calmPages as pageText, i (i)}
+                    {#each Array(totalPages) as _, i (i)}
                         {@const pageNum = i + 1}
                         {@const pageNotes = notesForPage(notes, pageNum)}
+                        {@const calmPage = calmCache[pageNum]}
+                        <!-- svelte-ignore a11y_no_static_element_interactions -->
                         <section
                             bind:this={pageWrapRefs[i]}
+                            data-page={pageNum}
                             class="calm-page"
-                            onmouseenter={() => (currentPage = pageNum)}
-                            onmouseup={() => capturePageSelection(pageNum)}
+                            onmouseup={(): void =>
+                                capturePageSelection(pageNum)}
                         >
                             <div class="page-marker">
                                 — page {pageNum}
@@ -486,7 +938,23 @@
                                         : "s"}
                                 {/if} —
                             </div>
-                            <p>{pageText}</p>
+
+                            {#if calmPage}
+                                {#each calmPage.images as imgSrc, imgIdx (imgIdx)}
+                                    <img
+                                        class="calm-img"
+                                        src={imgSrc}
+                                        alt={`Figure on page ${pageNum}`}
+                                    />
+                                {/each}
+                                {#each calmPage.paragraphs as para, pIdx (pIdx)}
+                                    <p>{para}</p>
+                                {/each}
+                            {:else}
+                                <p class="loading-msg">
+                                    Loading page {pageNum}...
+                                </p>
+                            {/if}
                         </section>
                     {/each}
                 </article>
@@ -502,11 +970,13 @@
                         <!-- svelte-ignore a11y_no_static_element_interactions -->
                         <div
                             bind:this={pageWrapRefs[i]}
+                            data-page={pageNum}
                             class="pdf-page-wrap"
-                            style="--scale-factor: {SCALE}; --total-scale-factor: {SCALE};"
-                            onmouseenter={() => (currentPage = pageNum)}
-                            onmouseup={() => capturePageSelection(pageNum)}
-                            onclick={(e) => handlePageClick(pageNum, e)}
+                            style="--scale-factor: {scale}; --total-scale-factor: {scale}; min-width: {defaultPageSize.width}px; min-height: {defaultPageSize.height}px;"
+                            onmouseup={(): void =>
+                                capturePageSelection(pageNum)}
+                            onclick={(e: MouseEvent): void =>
+                                handlePageClick(pageNum, e)}
                         >
                             <canvas
                                 bind:this={canvasRefs[i]}
@@ -562,7 +1032,9 @@
                 {activeNoteId}
                 onSelect={jumpToNote}
                 onDelete={handleDeleteNote}
-                onClose={() => (showNotesSidebar = false)}
+                onClose={(): void => {
+                    showNotesSidebar = false;
+                }}
             />
         {/if}
     </div>
@@ -601,6 +1073,12 @@
         color: var(--bg);
         padding: 0.5rem 1rem;
     }
+    .loading-msg {
+        color: var(--fg-muted);
+        font-style: italic;
+        text-align: center;
+        padding: 2rem;
+    }
     .viewer-body {
         display: flex;
         flex: 1;
@@ -622,6 +1100,7 @@
         position: relative;
         width: fit-content;
         line-height: 0;
+        background: var(--bg-alt);
         box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
     }
     .pdf-canvas {
@@ -629,7 +1108,6 @@
         position: relative;
         z-index: 1;
     }
-    /* Isolate dark-mode filter to the canvas so highlight colors remain accurate */
     .pdf-stack[data-pdf-mode="standard-dark"] .pdf-canvas {
         filter: invert(0.92) hue-rotate(180deg);
     }
@@ -654,8 +1132,6 @@
         background: rgba(215, 153, 33, 0.28);
         border-bottom: 2px dashed var(--accent);
     }
-
-    /* Scoped PDF.js TextLayer styling (avoids pdf_viewer.css :root side effects) */
     .textLayer {
         position: absolute;
         inset: 0;
@@ -680,12 +1156,44 @@
     .textLayer :global(::selection) {
         background: rgba(69, 133, 136, 0.35);
     }
-
     .calm-reader {
         max-width: 72ch;
         margin: 0 auto;
         line-height: 1.75;
         font-size: 1.05rem;
+    }
+    .calm-page {
+        min-height: 12rem;
+    }
+    .calm-img {
+        display: block;
+        max-width: 100%;
+        height: auto;
+        margin: 1rem auto;
+        border: 1px solid var(--border);
+    }
+    .chapter-html :global(h1),
+    .chapter-html :global(h2),
+    .chapter-html :global(h3) {
+        color: var(--accent);
+        line-height: 1.3;
+    }
+    .chapter-html :global(a) {
+        color: var(--info);
+    }
+    .chapter-html :global(img),
+    .chapter-html :global(svg) {
+        max-width: 100%;
+        height: auto;
+        display: block;
+        margin: 1rem auto;
+    }
+    .chapter-html :global(blockquote) {
+        border-left: 3px solid var(--accent);
+        margin: 1rem 0;
+        padding: 0.25rem 0.85rem;
+        background: var(--bg-alt);
+        color: var(--fg-muted);
     }
     .page-marker {
         color: var(--fg-muted);
