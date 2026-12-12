@@ -31,7 +31,7 @@ pub struct LibraryStatus {
     pub books: Vec<Book>,
 }
 
-fn unix_now() -> i64 {
+pub fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d: Duration| -> i64 { d.as_secs() as i64 })

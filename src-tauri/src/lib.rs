@@ -7,6 +7,7 @@ pub mod metadata;
 pub mod notes;
 pub mod reader;
 pub mod search;
+pub mod sync;
 pub mod types;
 
 use commands::AppState;

@@ -148,6 +148,22 @@ export interface Book {
     readonly academic_meta: Option<AcademicMetadata>;
 }
 
+export type GitProvider = "github" | "gitlab" | "codeberg";
+
+export interface GitRemoteConfig {
+    readonly provider:      GitProvider;
+    readonly url:           string;
+    readonly encrypted:     boolean;
+    readonly password_file: string | null;
+}
+
+export interface SecondaryLibraryConfig {
+    readonly id:         string;
+    readonly name:       string;
+    readonly local_path: string;
+    readonly git_remote: GitRemoteConfig | null;
+}
+
 export interface Config {
     readonly theme:                 Theme;
     readonly custom_genres:         readonly string[];
@@ -155,6 +171,8 @@ export interface Config {
     readonly calm_mode_default:     boolean;
     readonly auto_extract_metadata: boolean;
     readonly data_dir:              string;
+    readonly git_remote:            GitRemoteConfig | null;
+    readonly libraries:             readonly SecondaryLibraryConfig[];
 }
 
 export interface LibraryStatus {

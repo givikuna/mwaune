@@ -1,9 +1,31 @@
+use crate::{
+    commands::{unix_now, AppState},
+    metadata::MetadataStore,
+    sync::{
+        self, PullResult, PushResult, ResolvedSyncTarget, SyncError,
+        SyncTargetStatus,
+    },
+};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::Metadata,
     path::{Path, PathBuf},
+    sync::{MutexGuard, PoisonError},
 };
+use tauri::State;
+
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum GitProvider {
+    Github,
+    Gitlab,
+    Codeberg,
+}
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -16,6 +38,25 @@ pub enum Theme {
     CatppuccinMocha,
     Nordic,
     TokyoNight,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct GitRemoteConfig {
+    pub provider: GitProvider,
+    pub url: String,
+    #[serde(default = "default_true")]
+    pub encrypted: bool,
+    #[serde(default)]
+    pub password_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct SecondaryLibraryConfig {
+    pub id: String,
+    pub name: String,
+    pub local_path: PathBuf,
+    #[serde(default)]
+    pub git_remote: Option<GitRemoteConfig>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -32,6 +73,10 @@ pub struct Config {
     pub auto_extract_metadata: bool,
     #[serde(default = "default_data_dir")]
     pub data_dir: PathBuf,
+    #[serde(default)]
+    pub git_remote: Option<GitRemoteConfig>,
+    #[serde(default)]
+    pub libraries: Vec<SecondaryLibraryConfig>,
 }
 
 fn default_theme() -> Theme {
@@ -86,6 +131,8 @@ impl Default for Config {
             calm_mode_default: false,
             auto_extract_metadata: false,
             data_dir: default_data_dir(),
+            git_remote: None,
+            libraries: Vec::new(),
         }
     }
 }
@@ -133,4 +180,123 @@ pub fn save_config(cfg: &Config) -> Result<()> {
     std::fs::write(path, serde_json::to_string_pretty(cfg)?)?;
 
     Ok(())
+}
+
+#[tauri::command]
+pub async fn get_sync_status(
+    state: State<'_, AppState>,
+    library_id: Option<String>,
+) -> Result<SyncTargetStatus, String> {
+    let cfg: Config = state
+        .config
+        .lock()
+        .map_err(
+            |_: PoisonError<MutexGuard<'_, Config>>| -> String {
+                "Config lock poisoned".to_string()
+            },
+        )?
+        .clone();
+
+    tokio::task::spawn_blocking(
+        move || -> Result<SyncTargetStatus, SyncError> {
+            sync::inspect_sync_status(&cfg, library_id.as_deref())
+        },
+    )
+    .await
+    .map_err(|e: tokio::task::JoinError| -> String { e.to_string() })?
+    .map_err(|e: SyncError| -> String { e.to_string() })
+}
+
+#[tauri::command]
+pub async fn push_library_sync(
+    state: State<'_, AppState>,
+    library_id: Option<String>,
+) -> Result<PushResult, String> {
+    let cfg: Config = state
+        .config
+        .lock()
+        .map_err(
+            |_: PoisonError<MutexGuard<'_, Config>>| -> String {
+                "Config lock poisoned".to_string()
+            },
+        )?
+        .clone();
+
+    let target: ResolvedSyncTarget =
+        sync::resolve_sync_target(&cfg, library_id.as_deref())
+            .map_err(|e: SyncError| -> String { e.to_string() })?;
+    let now: i64 = unix_now();
+
+    tokio::task::spawn_blocking(move || -> Result<PushResult, SyncError> {
+        sync::push_library(&target, now)
+    })
+    .await
+    .map_err(|e: tokio::task::JoinError| -> String { e.to_string() })?
+    .map_err(|e: SyncError| -> String { e.to_string() })
+}
+
+#[tauri::command]
+pub async fn pull_library_sync(
+    state: State<'_, AppState>,
+    library_id: Option<String>,
+) -> Result<PullResult, String> {
+    let cfg: Config = state
+        .config
+        .lock()
+        .map_err(
+            |_: PoisonError<MutexGuard<'_, Config>>| -> String {
+                "Config lock poisoned".to_string()
+            },
+        )?
+        .clone();
+
+    let target: ResolvedSyncTarget =
+        sync::resolve_sync_target(&cfg, library_id.as_deref())
+            .map_err(|e: SyncError| -> String { e.to_string() })?;
+    let active_data_dir: PathBuf = cfg.data_dir.clone();
+
+    let pull_result: PullResult = tokio::task::spawn_blocking(
+        move || -> Result<PullResult, SyncError> {
+            sync::pull_library(&target)
+        },
+    )
+    .await
+    .map_err(|e: tokio::task::JoinError| -> String { e.to_string() })?
+    .map_err(|e: SyncError| -> String { e.to_string() })?;
+
+    // Refresh in-memory metadata if the currently open library was updated
+    if pull_result.local_path == active_data_dir {
+        let reloaded: MetadataStore = MetadataStore::load(&active_data_dir)
+            .map_err(|e: anyhow::Error| -> String { e.to_string() })?;
+        *state.metadata.lock().map_err(
+            |_: PoisonError<MutexGuard<'_, MetadataStore>>| -> String {
+                "Metadata lock poisoned".to_string()
+            },
+        )? = reloaded;
+    }
+
+    Ok(pull_result)
+}
+
+#[tauri::command]
+pub async fn set_sync_password(
+    remote_url: String,
+    password: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || -> Result<(), SyncError> {
+        sync::secrets::store_keyring_password(&remote_url, &password)
+    })
+    .await
+    .map_err(|e: tokio::task::JoinError| -> String { e.to_string() })?
+    .map_err(|e: SyncError| -> String { e.to_string() })
+}
+
+#[tauri::command]
+pub async fn clear_sync_password(remote_url: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || -> Result<(), SyncError> {
+        sync::secrets::delete_keyring_password(&remote_url)
+    })
+    .await
+    .map_err(|e: tokio::task::JoinError| -> String { e.to_string() })?
+    .map_err(|e: SyncError| -> String { e.to_string() })
 }
