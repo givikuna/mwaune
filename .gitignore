@@ -1,16 +1,16 @@
 # editor
 # .vscode
 
-# node
-node_modules
-
 # direnv
 .direnv
-
-# rust
-target
 
 # aigest
 aigest-*.xml
 
+# dist
+result
 dist
+target
+
+# packages
+node_modules

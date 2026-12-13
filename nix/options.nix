@@ -33,6 +33,15 @@ let
         example = "/run/secrets/mwaune_password";
         description = "Runtime path to a file containing the encryption password (e.g. ynternals or sops-nix or agenix). Never pass plaintext passwords.";
       };
+
+      autoPull = mkOption {
+        type = types.nullOr types.bool;
+        default = null;
+        description = ''
+          Automatically pull updates from this Git remote when new commits appear.
+          When null, defaults to true for unencrypted secondary libraries and false otherwise.
+        '';
+      };
     };
   };
 
@@ -53,8 +62,12 @@ let
         };
 
         localPath = mkOption {
-          type = types.str;
-          description = "Local directory where this library is stored or pulled.";
+          type = types.nullOr types.str;
+          default = null;
+          description = ''
+            Local directory where this library is stored or pulled.
+            When null, mwaune manages it automatically under ~/.local/share/mwaune/libraries/<id>.
+          '';
         };
 
         gitRemote = mkOption {
@@ -76,6 +89,7 @@ let
         url = remote.url;
         encrypted = remote.encrypted;
         password_file = remote.passwordFile;
+        auto_pull = remote.autoPull;
       };
 in
 {
