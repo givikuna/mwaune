@@ -1,6 +1,6 @@
 # mwaune
 
-Local, TUI-inspired desktop book and paper library app for PDF, EPUB, and MOBI repositories.
+Local, book and paper library app for PDF, EPUB, and MOBI repositories.
 
 This is open source and GPLv3.0 licensed.
 As such, you may take, modify, and distribute this code as long as you maintain this license.
