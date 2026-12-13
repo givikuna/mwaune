@@ -64,7 +64,8 @@
         "webkitgtk",
         "xlink",
         "ynternals",
-        "Zeroizing"
+        "Zeroizing",
+        "zstd"
     ],
     "rust-analyzer.server.path": "rust-analyzer",
     "editor.defaultFormatter": "esbenp.prettier-vscode",
