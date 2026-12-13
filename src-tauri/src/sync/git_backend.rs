@@ -146,7 +146,15 @@ fn ensure_working_clone(remote_url: &str) -> Result<PathBuf, SyncError> {
         )?;
         let _: String =
             run_git(Some(&repo_dir), &["fetch", "origin", "--prune"])?;
+        let _: Result<String, SyncError> = run_git(
+            Some(&repo_dir),
+            &["remote", "set-head", "origin", "--auto"],
+        );
         return Ok(repo_dir);
+    }
+
+    if repo_dir.exists() {
+        let _: Result<(), std::io::Error> = fs::remove_dir_all(&repo_dir);
     }
 
     if let Some(parent) = repo_dir.parent() {
@@ -199,6 +207,15 @@ fn remote_branch_exists(repo_dir: &Path, branch: &str) -> bool {
         &["show-ref", "--verify", "--quiet", &ref_name],
     )
     .is_ok()
+}
+
+fn has_any_remote_branch(repo_dir: &Path) -> bool {
+    run_git(
+        Some(repo_dir),
+        &["for-each-ref", "refs/remotes/origin"],
+    )
+    .map(|out: String| -> bool { !out.trim().is_empty() })
+    .unwrap_or(false)
 }
 
 fn remove_stale_vault_files(repo_dir: &Path) -> Result<(), SyncError> {
@@ -449,6 +466,9 @@ pub fn pull_repo_content_if_updated(
     let default_branch: String = detect_default_branch(&repo_dir);
 
     if !remote_branch_exists(&repo_dir, &default_branch) {
+        if !has_any_remote_branch(&repo_dir) {
+            return Ok(None);
+        }
         return Err(SyncError::Git(format!(
             "Remote repository has no '{default_branch}' branch yet"
         )));

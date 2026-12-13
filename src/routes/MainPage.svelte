@@ -34,6 +34,7 @@
     import SyncModal from "../components/SyncModal.svelte";
     import type {
         AppError,
+        AutoPullError,
         AutoPullSummary,
         Book,
         FilterOptions,
@@ -70,6 +71,7 @@
 
         if (E.isLeft(res)) {
             autoPullNotice = null;
+            $error = O.some(res.left);
             return;
         }
 
@@ -82,7 +84,19 @@
             }
             autoPullNotice = `pulled ${summary.updated.length} updated repo${summary.updated.length === 1 ? "" : "s"}`;
         } else if (summary.errors.length > 0) {
-            autoPullNotice = `sync warning (${summary.errors.length} repo${summary.errors.length === 1 ? "" : "s"})`;
+            const detail: string = summary.errors
+                .map(
+                    (err: AutoPullError): string =>
+                        `${err.library_id}: ${err.message}`,
+                )
+                .join("; ");
+            autoPullNotice = `sync error (${summary.errors.length} repo${summary.errors.length === 1 ? "" : "s"})`;
+            $error = O.some<AppError>({
+                kind:    "Network",
+                message: `Git auto-pull failed — ${detail}`,
+            });
+        } else if (summary.skipped.length > 0) {
+            autoPullNotice = `sync skipped (${summary.skipped.join(", ")}: password missing — press S)`;
         } else {
             autoPullNotice = null;
         }

@@ -72,6 +72,7 @@
         Readonly<Record<string, string>>
     >({});
     let settingsNotice: string | null = $state<string | null>(null);
+    let lastSyncedConfigKey: string = "";
 
     const missingPagesCount: number = $derived(
         $books.filter((b: Book): boolean => O.isNone(b.pages)).length,
@@ -99,6 +100,18 @@
             primaryAutoPull = false;
         }
     };
+
+    $effect(() => {
+        if (O.isNone($config)) {
+            return;
+        }
+        const cfg: Config = $config.value;
+        const key: string = JSON.stringify([cfg.data_dir, cfg.git_remote]);
+        if (key !== lastSyncedConfigKey) {
+            lastSyncedConfigKey = key;
+            syncPrimaryDraftFromConfig(cfg);
+        }
+    });
 
     const refreshSyncStatuses: () => Promise<void> =
         async (): Promise<void> => {
@@ -444,9 +457,6 @@
     };
 
     onMount((): void => {
-        if (O.isSome($config)) {
-            syncPrimaryDraftFromConfig($config.value);
-        }
         void refreshSyncStatuses();
     });
 </script>
@@ -478,6 +488,21 @@
             config.json is a symlink (Nix-managed). Declarative settings are
             read-only here; OS keyring vault passwords remain editable below.
         </p>
+    {/if}
+
+    {#if O.isSome($error)}
+        <div class="error-banner">
+            <span>Error: {$error.value.message}</span>
+            <button
+                type="button"
+                class="tui-btn ghost"
+                onclick={(): void => {
+                    $error = O.none;
+                }}
+            >
+                Dismiss
+            </button>
+        </div>
     {/if}
 
     {#if settingsNotice}
@@ -1019,6 +1044,17 @@
         padding: 0.75rem;
         color: var(--accent);
         margin: 0;
+    }
+    .error-banner {
+        background: color-mix(in srgb, var(--danger) 14%, var(--bg-alt));
+        border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--border));
+        border-radius: 3px;
+        color: var(--danger);
+        padding: 0.45rem 0.75rem;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 0.86rem;
     }
     .info-notice {
         border: 1px solid var(--accent-2);

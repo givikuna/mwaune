@@ -22,6 +22,7 @@
         parseOptionalInt,
     } from "../lib/utils";
     import AuthorListInput from "./AuthorListInput.svelte";
+    import GenreSelector from "./GenreSelector.svelte";
     import TuiSelect, { type SelectOption } from "./TuiSelect.svelte";
     import {
         ALL_PUBLICATION_KINDS,
@@ -107,7 +108,6 @@
     let title: string = $state<string>("");
     let authors: readonly string[] = $state<readonly string[]>([]);
     let selectedGenres: readonly string[] = $state<readonly string[]>([]);
-    let newGenreDraft: string = $state<string>("");
     let language: string = $state<string>("en");
     let yearStr: string = $state<string>("");
     let pagesStr: string = $state<string>("");
@@ -228,23 +228,6 @@
         if (typeof selected === "string") {
             coverPath = O.some(selected);
         }
-    };
-
-    const toggleGenre: (genre: string) => void = (genre: string): void => {
-        selectedGenres = selectedGenres.includes(genre)
-            ? selectedGenres.filter((g: string): boolean => g !== genre)
-            : [...selectedGenres, genre];
-    };
-
-    const addCustomGenre: () => void = (): void => {
-        const clean: string = newGenreDraft.trim();
-        if (!clean) {
-            return;
-        }
-        if (!selectedGenres.includes(clean)) {
-            selectedGenres = [...selectedGenres, clean];
-        }
-        newGenreDraft = "";
     };
 
     const addContributor: () => void = (): void => {
@@ -575,40 +558,13 @@
 
         <div class="field">
             <span>Genres</span>
-            {#if availableGenres.length > 0}
-                <div class="chip-wrap">
-                    {#each availableGenres as g (g)}
-                        <button
-                            type="button"
-                            class="chip"
-                            class:selected={selectedGenres.includes(g)}
-                            onclick={(): void => toggleGenre(g)}
-                        >
-                            {g}
-                        </button>
-                    {/each}
-                </div>
-            {/if}
-            <div class="inline-row">
-                <input
-                    class="tui-input grow-input"
-                    placeholder="Add genre..."
-                    bind:value={newGenreDraft}
-                    onkeydown={(e: KeyboardEvent): void => {
-                        if (e.key === "Enter") {
-                            e.preventDefault();
-                            addCustomGenre();
-                        }
-                    }}
-                />
-                <button
-                    type="button"
-                    class="tui-btn"
-                    onclick={addCustomGenre}
-                >
-                    Add Genre
-                </button>
-            </div>
+            <GenreSelector
+                {selectedGenres}
+                {availableGenres}
+                onChange={(next: readonly string[]): void => {
+                    selectedGenres = next;
+                }}
+            />
         </div>
 
         <fieldset class="meta-fieldset">
@@ -908,30 +864,6 @@
     .muted {
         color: var(--fg-muted);
         font-size: 0.82rem;
-    }
-    .chip-wrap {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.35rem;
-    }
-    .chip {
-        background: var(--bg-alt);
-        color: var(--fg-muted);
-        border: 1px solid var(--border);
-        border-radius: 3px;
-        padding: 0.2rem 0.55rem;
-        font-family: inherit;
-        font-size: 0.82rem;
-        cursor: pointer;
-    }
-    .chip:hover {
-        color: var(--fg);
-        border-color: var(--border-strong, var(--border));
-    }
-    .chip.selected {
-        border-color: var(--accent);
-        color: var(--accent);
-        background: color-mix(in srgb, var(--accent) 10%, var(--bg-alt));
     }
     .meta-fieldset {
         border: 1px solid var(--border);

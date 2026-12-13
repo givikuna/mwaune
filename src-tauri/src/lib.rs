@@ -20,13 +20,18 @@ use crate::{config::Config, metadata::MetadataStore};
 
 pub fn run() {
     let startup_dir: PathBuf = config::resolve_startup_data_dir();
-    let cfg: Config =
-        config::load_config(&startup_dir).unwrap_or_else(|_| -> Config {
+    let cfg: Config = config::load_config(&startup_dir).unwrap_or_else(
+        |err: anyhow::Error| -> Config {
+            eprintln!(
+                "[mwaune] failed to load config at {}: {err}",
+                config::library_config_path(&startup_dir).display()
+            );
             Config {
                 data_dir: startup_dir.clone(),
                 ..Config::default()
             }
-        });
+        },
+    );
     let libraries: HashMap<String, MetadataStore> =
         config::load_all_stores(&cfg);
 

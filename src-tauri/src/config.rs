@@ -70,6 +70,21 @@ pub struct Config {
     pub libraries: Vec<SecondaryLibraryConfig>,
 }
 
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            theme: Theme::Gruvbox,
+            custom_genres: Vec::new(),
+            custom_types: Vec::new(),
+            calm_mode_default: false,
+            auto_extract_metadata: false,
+            data_dir: default_data_dir(),
+            git_remote: None,
+            libraries: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum GitProvider {
@@ -133,24 +148,29 @@ pub fn resolve_data_dir_pure<I: IntoIterator<Item = String>>(
     }
 }
 
-pub fn resolve_startup_data_dir() -> PathBuf {
-    let env_dir: Option<String> = std::env::var("MWAUNE_DATA_DIR").ok();
-    resolve_data_dir_pure(std::env::args(), env_dir, default_data_dir())
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            theme: Theme::Gruvbox,
-            custom_genres: Vec::new(),
-            custom_types: Vec::new(),
-            calm_mode_default: false,
-            auto_extract_metadata: false,
-            data_dir: default_data_dir(),
-            git_remote: None,
-            libraries: Vec::new(),
+fn expand_home_prefix(raw: &str, home_dir: Option<&Path>) -> PathBuf {
+    let trimmed: &str = raw.trim();
+    if trimmed == "~" {
+        if let Some(home) = home_dir {
+            return home.to_path_buf();
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        if let Some(home) = home_dir {
+            return home.join(rest);
         }
     }
+    PathBuf::from(trimmed)
+}
+
+pub fn resolve_startup_data_dir() -> PathBuf {
+    let env_dir: Option<String> = std::env::var("MWAUNE_DATA_DIR").ok();
+    let home: Option<PathBuf> = dirs::home_dir();
+    let resolved: PathBuf =
+        resolve_data_dir_pure(std::env::args(), env_dir, default_data_dir());
+    resolved
+        .to_str()
+        .map(|s: &str| -> PathBuf { expand_home_prefix(s, home.as_deref()) })
+        .unwrap_or(resolved)
 }
 
 pub fn parse_config(raw: &str) -> Result<Config> {

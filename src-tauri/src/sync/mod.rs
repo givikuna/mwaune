@@ -119,6 +119,22 @@ pub struct PullResult {
     pub encrypted: bool,
 }
 
+fn should_auto_pull_target(
+    remote: &GitRemoteConfig,
+    is_primary: bool,
+    local_path: &Path,
+) -> bool {
+    match remote.auto_pull {
+        | Some(explicit) => explicit,
+        | None => {
+            let is_uninitialized: bool =
+                !local_path.join("metadata.json").is_file();
+            is_uninitialized
+                || crate::config::should_auto_pull(remote, is_primary)
+        },
+    }
+}
+
 /// Pure: resolves either the primary library (`None`) or a declared secondary library (`Some(id)`).
 pub fn resolve_sync_target(
     cfg: &Config,
@@ -396,12 +412,12 @@ pub fn pull_library_if_updated(
     }
 }
 
-/// Impure: checks all libraries configured for auto-pull and updates any with newer commits.
+/// Impure: checks all libraries configured for auto-pull (or uninitialized local dirs) and updates any with newer commits.
 pub fn auto_pull_libraries(cfg: &Config) -> AutoPullSummary {
     let mut targets: Vec<ResolvedSyncTarget> = Vec::new();
 
     if let Some(ref remote) = cfg.git_remote {
-        if crate::config::should_auto_pull(remote, true) {
+        if should_auto_pull_target(remote, true, &cfg.data_dir) {
             targets.push(ResolvedSyncTarget {
                 library_id: crate::config::PRIMARY_LIBRARY_ID.to_string(),
                 local_path: cfg.data_dir.clone(),
@@ -412,10 +428,10 @@ pub fn auto_pull_libraries(cfg: &Config) -> AutoPullSummary {
 
     for lib in &cfg.libraries {
         if let Some(ref remote) = lib.git_remote {
-            if crate::config::should_auto_pull(remote, false) {
-                if let Ok(resolved_path) =
-                    crate::config::resolve_library_path(cfg, &lib.id)
-                {
+            if let Ok(resolved_path) =
+                crate::config::resolve_library_path(cfg, &lib.id)
+            {
+                if should_auto_pull_target(remote, false, &resolved_path) {
                     targets.push(ResolvedSyncTarget {
                         library_id: lib.id.clone(),
                         local_path: resolved_path,
