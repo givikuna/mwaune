@@ -14,15 +14,16 @@ use crate::config::{
     Config, GitProvider, GitRemoteConfig, SecondaryLibraryConfig,
 };
 use crate::sync::archive::{
-    pack_library_tar_zstd, split_payload_evenly, unpack_library_tar_zstd,
-    MAX_CHUNK_BYTES,
+    copy_plain_library_dir, pack_library_tar_zstd, split_payload_evenly,
+    unpack_library_tar_zstd, MAX_CHUNK_BYTES,
 };
 use crate::sync::crypto::{
     decrypt_payload, encrypt_payload, generate_nonce, generate_salt, KdfParams,
     NONCE_LEN, SALT_LEN,
 };
 use crate::sync::git_backend::{
-    pull_vault_files, push_vault_branch, GitPushOutput,
+    pull_repo_content, pull_repo_content_if_updated, push_vault_branch,
+    write_last_pull_sha, GitPushOutput, PulledRepoContent,
 };
 use crate::sync::manifest::{
     build_encryption_meta, build_manifest, decode_encryption_params,
@@ -77,8 +78,23 @@ pub struct SyncTargetStatus {
     pub provider: Option<GitProvider>,
     pub remote_url: Option<String>,
     pub encrypted: bool,
+    pub auto_pull: bool,
     pub has_secret: bool,
     pub secret_source: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct AutoPullError {
+    pub library_id: String,
+    pub message: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct AutoPullSummary {
+    pub updated: Vec<PullResult>,
+    pub up_to_date: Vec<String>,
+    pub skipped: Vec<String>,
+    pub errors: Vec<AutoPullError>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -207,12 +223,18 @@ pub fn inspect_sync_status(
             let has_secret: bool =
                 !remote.encrypted || has_configured_secret(&remote);
 
+            let is_primary: bool =
+                resolved_id == crate::config::PRIMARY_LIBRARY_ID;
+            let auto_pull: bool =
+                crate::config::should_auto_pull(&remote, is_primary);
+
             Ok(SyncTargetStatus {
                 library_id: resolved_id,
                 local_path,
                 provider: Some(remote.provider),
                 remote_url: Some(remote.url),
                 encrypted: remote.encrypted,
+                auto_pull,
                 has_secret,
                 secret_source,
             })
@@ -223,6 +245,7 @@ pub fn inspect_sync_status(
             provider: None,
             remote_url: None,
             encrypted: false,
+            auto_pull: false,
             has_secret: false,
             secret_source: "unconfigured".to_string(),
         }),
@@ -278,48 +301,155 @@ pub fn push_library(
     })
 }
 
+fn apply_pulled_content(
+    target: &ResolvedSyncTarget,
+    content: PulledRepoContent,
+) -> Result<PullResult, SyncError> {
+    let dest: &Path = target.local_path.as_path();
+
+    let result: PullResult = match content {
+        | PulledRepoContent::Vault {
+            manifest,
+            chunk_blobs,
+            commit_sha,
+        } => {
+            let payload: Vec<u8> =
+                reassemble_and_verify(&manifest, &chunk_blobs)?;
+
+            let archive_bytes: Vec<u8> = if manifest.encrypted {
+                let enc_meta: &EncryptionMeta =
+                    manifest.encryption.as_ref().ok_or_else(
+                        || -> SyncError {
+                            SyncError::InvalidManifest(
+                                "Manifest marked encrypted=true without encryption metadata"
+                                    .to_string(),
+                            )
+                        },
+                    )?;
+
+                let (salt, nonce, kdf): (
+                    [u8; SALT_LEN],
+                    [u8; NONCE_LEN],
+                    KdfParams,
+                ) = decode_encryption_params(enc_meta)?;
+                let password: Zeroizing<String> =
+                    resolve_vault_password(&target.remote)?;
+
+                decrypt_payload(
+                    &payload,
+                    password.as_str(),
+                    &salt,
+                    &nonce,
+                    kdf,
+                )?
+            } else {
+                payload
+            };
+
+            unpack_library_tar_zstd(&archive_bytes, dest)?;
+
+            PullResult {
+                library_id: target.library_id.clone(),
+                local_path: target.local_path.clone(),
+                commit_sha,
+                total_bytes: manifest.total_bytes,
+                chunk_count: manifest.chunks.len(),
+                encrypted: manifest.encrypted,
+            }
+        },
+        | PulledRepoContent::PlainDir {
+            repo_dir,
+            commit_sha,
+        } => {
+            let total_bytes: usize = copy_plain_library_dir(&repo_dir, dest)?;
+
+            PullResult {
+                library_id: target.library_id.clone(),
+                local_path: target.local_path.clone(),
+                commit_sha,
+                total_bytes,
+                chunk_count: 1,
+                encrypted: false,
+            }
+        },
+    };
+
+    write_last_pull_sha(dest, &result.commit_sha)?;
+    Ok(result)
+}
+
 /// Impure: pulls default branch, verifies BLAKE3 checksums, decrypts if needed, and unpacks.
 pub fn pull_library(
     target: &ResolvedSyncTarget,
 ) -> Result<PullResult, SyncError> {
-    let (manifest, chunk_blobs, commit_sha): (
-        VaultManifest,
-        Vec<Vec<u8>>,
-        String,
-    ) = pull_vault_files(&target.remote)?;
+    let content: PulledRepoContent = pull_repo_content(&target.remote)?;
+    apply_pulled_content(target, content)
+}
 
-    let payload: Vec<u8> = reassemble_and_verify(&manifest, &chunk_blobs)?;
+/// Impure: fetches remote and unpacks only if remote HEAD differs from last pulled SHA.
+pub fn pull_library_if_updated(
+    target: &ResolvedSyncTarget,
+) -> Result<Option<PullResult>, SyncError> {
+    match pull_repo_content_if_updated(&target.remote, &target.local_path)? {
+        | Some(content) => apply_pulled_content(target, content).map(Some),
+        | None => Ok(None),
+    }
+}
 
-    let archive_bytes: Vec<u8> = if manifest.encrypted {
-        let enc_meta: &EncryptionMeta =
-            manifest.encryption.as_ref().ok_or_else(|| -> SyncError {
-                SyncError::InvalidManifest(
-                    "Manifest marked encrypted=true without encryption metadata"
-                        .to_string(),
-                )
-            })?;
+/// Impure: checks all libraries configured for auto-pull and updates any with newer commits.
+pub fn auto_pull_libraries(cfg: &Config) -> AutoPullSummary {
+    let mut targets: Vec<ResolvedSyncTarget> = Vec::new();
 
-        let (salt, nonce, kdf): ([u8; SALT_LEN], [u8; NONCE_LEN], KdfParams) =
-            decode_encryption_params(enc_meta)?;
-        let password: Zeroizing<String> =
-            resolve_vault_password(&target.remote)?;
+    if let Some(ref remote) = cfg.git_remote {
+        if crate::config::should_auto_pull(remote, true) {
+            targets.push(ResolvedSyncTarget {
+                library_id: crate::config::PRIMARY_LIBRARY_ID.to_string(),
+                local_path: cfg.data_dir.clone(),
+                remote: remote.clone(),
+            });
+        }
+    }
 
-        decrypt_payload(&payload, password.as_str(), &salt, &nonce, kdf)?
-    } else {
-        payload
+    for lib in &cfg.libraries {
+        if let Some(ref remote) = lib.git_remote {
+            if crate::config::should_auto_pull(remote, false) {
+                if let Ok(resolved_path) =
+                    crate::config::resolve_library_path(cfg, &lib.id)
+                {
+                    targets.push(ResolvedSyncTarget {
+                        library_id: lib.id.clone(),
+                        local_path: resolved_path,
+                        remote: remote.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    let mut summary: AutoPullSummary = AutoPullSummary {
+        updated: Vec::new(),
+        up_to_date: Vec::new(),
+        skipped: Vec::new(),
+        errors: Vec::new(),
     };
 
-    let dest: &Path = target.local_path.as_path();
-    unpack_library_tar_zstd(&archive_bytes, dest)?;
+    for target in targets {
+        if target.remote.encrypted && !has_configured_secret(&target.remote) {
+            summary.skipped.push(target.library_id);
+            continue;
+        }
 
-    Ok(PullResult {
-        library_id: target.library_id.clone(),
-        local_path: target.local_path.clone(),
-        commit_sha,
-        total_bytes: manifest.total_bytes,
-        chunk_count: manifest.chunks.len(),
-        encrypted: manifest.encrypted,
-    })
+        match pull_library_if_updated(&target) {
+            | Ok(Some(pull_res)) => summary.updated.push(pull_res),
+            | Ok(None) => summary.up_to_date.push(target.library_id),
+            | Err(err) => summary.errors.push(AutoPullError {
+                library_id: target.library_id,
+                message: err.to_string(),
+            }),
+        }
+    }
+
+    summary
 }
 
 #[cfg(test)]

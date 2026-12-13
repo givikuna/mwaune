@@ -64,6 +64,7 @@ pub fn run() {
             config::pull_library_sync,
             config::set_sync_password,
             config::clear_sync_password,
+            config::sync_auto_pull_libraries,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri app");

@@ -162,12 +162,13 @@ export interface GitRemoteConfig {
     readonly url:           string;
     readonly encrypted:     boolean;
     readonly password_file: string | null;
+    readonly auto_pull:     boolean | null;
 }
 
 export interface SecondaryLibraryConfig {
     readonly id:         string;
     readonly name:       string;
-    readonly local_path: string;
+    readonly local_path: string | null;
     readonly git_remote: GitRemoteConfig | null;
 }
 
@@ -214,8 +215,21 @@ export interface SyncTargetStatus {
     readonly provider:      Option<GitProvider>;
     readonly remote_url:    Option<string>;
     readonly encrypted:     boolean;
+    readonly auto_pull:     boolean;
     readonly has_secret:    boolean;
     readonly secret_source: string;
+}
+
+export interface AutoPullError {
+    readonly library_id: string;
+    readonly message:    string;
+}
+
+export interface AutoPullSummary {
+    readonly updated:    readonly PullResult[];
+    readonly up_to_date: readonly string[];
+    readonly skipped:    readonly string[];
+    readonly errors:     readonly AutoPullError[];
 }
 
 export interface PushResult {

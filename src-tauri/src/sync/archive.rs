@@ -389,3 +389,112 @@ fn extract_into_staging(
 
     Ok(())
 }
+
+pub fn copy_plain_library_dir(
+    source_dir: &Path,
+    data_dir: &Path,
+) -> Result<usize, SyncError> {
+    fs::create_dir_all(data_dir).map_err(|e: std::io::Error| -> SyncError {
+        SyncError::Archive(format!(
+            "Failed creating library dir {}: {e}",
+            data_dir.display()
+        ))
+    })?;
+
+    let mut files: Vec<PathBuf> = Vec::new();
+    let meta_file: PathBuf = source_dir.join("metadata.json");
+    if meta_file.is_file() {
+        files.push(meta_file);
+    }
+
+    let managed_dirs: [&str; 3] = ["books", "covers", "notes"];
+    for subdir in managed_dirs {
+        collect_sorted_files(&source_dir.join(subdir), &mut files)?;
+    }
+
+    let staging_name: String =
+        format!(".mwaune-unpack-{}", uuid::Uuid::new_v4());
+    let staging_dir: PathBuf = data_dir.join(staging_name);
+    fs::create_dir_all(&staging_dir).map_err(
+        |e: std::io::Error| -> SyncError {
+            SyncError::Archive(format!("Failed creating staging dir: {e}"))
+        },
+    )?;
+
+    let mut total_bytes: usize = 0;
+    for abs_path in files {
+        let rel_path: &Path = abs_path.strip_prefix(source_dir).map_err(
+            |e: std::path::StripPrefixError| -> SyncError {
+                SyncError::Archive(format!("Path prefix error: {e}"))
+            },
+        )?;
+        if !is_safe_library_rel_path(rel_path) {
+            continue;
+        }
+        let dest_path: PathBuf = staging_dir.join(rel_path);
+        if let Some(parent) = dest_path.parent() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                let _: Result<(), std::io::Error> =
+                    fs::remove_dir_all(&staging_dir);
+                return Err(SyncError::Archive(format!(
+                    "Failed creating parent {}: {e}",
+                    parent.display()
+                )));
+            }
+        }
+        match fs::copy(&abs_path, &dest_path) {
+            | Ok(copied) => {
+                total_bytes += copied as usize;
+            },
+            | Err(e) => {
+                let _: Result<(), std::io::Error> =
+                    fs::remove_dir_all(&staging_dir);
+                return Err(SyncError::Archive(format!(
+                    "Failed copying {}: {e}",
+                    rel_path.display()
+                )));
+            },
+        }
+    }
+
+    for subdir in managed_dirs {
+        let target: PathBuf = data_dir.join(subdir);
+        let staged: PathBuf = staging_dir.join(subdir);
+
+        if target.exists() {
+            fs::remove_dir_all(&target).map_err(
+                |e: std::io::Error| -> SyncError {
+                    SyncError::Archive(format!(
+                        "Failed replacing {}: {e}",
+                        target.display()
+                    ))
+                },
+            )?;
+        }
+
+        if staged.exists() {
+            fs::rename(&staged, &target).map_err(
+                |e: std::io::Error| -> SyncError {
+                    SyncError::Archive(format!(
+                        "Failed moving staged {subdir}: {e}"
+                    ))
+                },
+            )?;
+        }
+    }
+
+    let staged_meta: PathBuf = staging_dir.join("metadata.json");
+    let target_meta: PathBuf = data_dir.join("metadata.json");
+    if staged_meta.is_file() {
+        fs::rename(&staged_meta, &target_meta).map_err(
+            |e: std::io::Error| -> SyncError {
+                SyncError::Archive(format!(
+                    "Failed moving staged metadata.json: {e}"
+                ))
+            },
+        )?;
+    }
+
+    let _: Result<(), std::io::Error> = fs::remove_dir_all(&staging_dir);
+    Ok(total_bytes)
+}

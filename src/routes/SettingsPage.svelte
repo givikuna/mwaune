@@ -48,13 +48,12 @@
     let isBackfillingPages: boolean = $state<boolean>(false);
     let backfillNotice: string | null = $state<string | null>(null);
 
-    // Primary Git remote draft
     let primaryProvider: GitProvider = $state<GitProvider>("github");
     let primaryRemoteUrl: string = $state<string>("");
     let primaryEncrypted: boolean = $state<boolean>(true);
+    let primaryAutoPull: boolean = $state<boolean>(false);
     let primaryPasswordDraft: string = $state<string>("");
 
-    // Secondary library creation draft
     let newLibName: string = $state<string>("");
     let newLibId: string = $state<string>("");
     let newLibIdTouched: boolean = $state<boolean>(false);
@@ -62,7 +61,8 @@
     let newLibHasRemote: boolean = $state<boolean>(false);
     let newLibProvider: GitProvider = $state<GitProvider>("github");
     let newLibRemoteUrl: string = $state<string>("");
-    let newLibEncrypted: boolean = $state<boolean>(true);
+    let newLibEncrypted: boolean = $state<boolean>(false);
+    let newLibAutoPull: boolean = $state<boolean>(true);
 
     // Per-remote keyring password drafts & sync status
     let syncStatuses: readonly SyncTargetStatus[] = $state<
@@ -91,10 +91,12 @@
             primaryProvider = cfg.git_remote.provider;
             primaryRemoteUrl = cfg.git_remote.url;
             primaryEncrypted = cfg.git_remote.encrypted;
+            primaryAutoPull = cfg.git_remote.auto_pull ?? false;
         } else {
             primaryProvider = "github";
             primaryRemoteUrl = "";
             primaryEncrypted = true;
+            primaryAutoPull = false;
         }
     };
 
@@ -163,11 +165,58 @@
         }
     };
 
+    const toDialogDefaultPath: (dirPath: string) => O.Option<string> = (
+        dirPath: string,
+    ): O.Option<string> => {
+        const trimmed: string = dirPath.trim();
+        if (!trimmed) {
+            return O.none;
+        }
+        if (trimmed === "/") {
+            return O.some("/");
+        }
+        return O.some(`${trimmed.replace(/\/+$/, "")}/`);
+    };
+
+    const buildFolderDialogOptions: (
+        title: string,
+        startDir: string,
+    ) => {
+        readonly title:        string;
+        readonly directory:    true;
+        readonly multiple:     false;
+        readonly defaultPath?: string;
+    } = (
+        title: string,
+        startDir: string,
+    ): {
+        readonly title:        string;
+        readonly directory:    true;
+        readonly multiple:     false;
+        readonly defaultPath?: string;
+    } => {
+        const maybePath: O.Option<string> = toDialogDefaultPath(startDir);
+        return O.isSome(maybePath)
+            ? {
+                  title,
+                  directory:   true,
+                  multiple:    false,
+                  defaultPath: maybePath.value,
+              }
+            : {
+                  title,
+                  directory: true,
+                  multiple:  false,
+              };
+    };
+
     const pickLibraryFolder: () => Promise<void> = async (): Promise<void> => {
-        const selected: string | string[] | null = await open({
-            directory: true,
-            multiple:  false,
-        });
+        const startDir: string = O.isSome($config)
+            ? $config.value.data_dir
+            : "";
+        const selected: string | string[] | null = await open(
+            buildFolderDialogOptions("Open Library Folder", startDir),
+        );
         if (typeof selected !== "string") {
             return;
         }
@@ -193,10 +242,15 @@
 
     const pickSecondaryFolder: () => Promise<void> =
         async (): Promise<void> => {
-            const selected: string | string[] | null = await open({
-                directory: true,
-                multiple:  false,
-            });
+            const startDir: string =
+                newLibPath.trim()
+                || (O.isSome($config) ? $config.value.data_dir : "");
+            const selected: string | string[] | null = await open(
+                buildFolderDialogOptions(
+                    "Select Secondary Library Folder",
+                    startDir,
+                ),
+            );
             if (typeof selected === "string") {
                 newLibPath = selected;
             }
@@ -214,6 +268,7 @@
                   url:           cleanUrl,
                   encrypted:     primaryEncrypted,
                   password_file: existingPasswordFile,
+                  auto_pull:     primaryAutoPull,
               }
             : null;
         await updateSetting({ git_remote: nextRemote });
@@ -269,11 +324,18 @@
             const cleanName: string = newLibName.trim();
             const cleanId: string = slugifyLibraryId(newLibId || cleanName);
             const cleanPath: string = newLibPath.trim();
-            if (!cleanName || !cleanId || !cleanPath) {
+            if (!cleanName || !cleanId) {
+                $error = O.some<AppError>({
+                    kind:    "Validation",
+                    message: "Secondary library requires a name and id.",
+                });
+                return;
+            }
+            if (!cleanPath && !newLibHasRemote) {
                 $error = O.some<AppError>({
                     kind:    "Validation",
                     message:
-                        "Secondary library requires a name, id, and local folder path.",
+                        "Provide a local folder path or attach a Git remote.",
                 });
                 return;
             }
@@ -290,13 +352,14 @@
             const entry: SecondaryLibraryConfig = {
                 id:         cleanId,
                 name:       cleanName,
-                local_path: cleanPath,
+                local_path: cleanPath ? cleanPath : null,
                 git_remote: newLibHasRemote
                     ? {
                           provider:      newLibProvider,
                           url:           remoteUrl,
                           encrypted:     newLibEncrypted,
                           password_file: null,
+                          auto_pull:     newLibAutoPull,
                       }
                     : null,
             };
@@ -311,7 +374,8 @@
             newLibPath = "";
             newLibHasRemote = false;
             newLibRemoteUrl = "";
-            newLibEncrypted = true;
+            newLibEncrypted = false;
+            newLibAutoPull = true;
             settingsNotice = `Added library '${cleanName}'.`;
         };
 
@@ -481,6 +545,14 @@
                     />
                     AES-256 encrypted
                 </label>
+                <label class="inline-check">
+                    <input
+                        type="checkbox"
+                        disabled={$nixManagedConfig}
+                        bind:checked={primaryAutoPull}
+                    />
+                    Auto-pull
+                </label>
                 <button
                     type="button"
                     class="tui-btn accent"
@@ -566,7 +638,11 @@
                                     [remove]
                                 </button>
                             </div>
-                            <p class="dir-path">{sec.local_path}</p>
+                            <p class="dir-path">
+                                {sec.local_path
+                                    ?? secStatus?.local_path
+                                    ?? "(auto-managed local path)"}
+                            </p>
                             {#if sec.git_remote}
                                 {@const secRemote = sec.git_remote}
                                 <p class="dir-path">
@@ -574,6 +650,9 @@
                                     {secRemote.encrypted
                                         ? "AES-256"
                                         : "unencrypted"}
+                                    {#if secStatus?.auto_pull}
+                                        · auto-pull
+                                    {/if}
                                 </p>
                                 {#if secRemote.encrypted}
                                     {#if secRemote.password_file}
@@ -685,7 +764,9 @@
                     <div class="inline-row">
                         <input
                             class="tui-input grow-input"
-                            placeholder="Local folder path (absolute or relative to primary)"
+                            placeholder={newLibHasRemote
+                                ? "Local path (optional — auto-managed if blank)"
+                                : "Local folder path (absolute or relative to primary)"}
                             bind:value={newLibPath}
                         />
                         <button
@@ -728,6 +809,13 @@
                                     bind:checked={newLibEncrypted}
                                 />
                                 AES-256
+                            </label>
+                            <label class="inline-check">
+                                <input
+                                    type="checkbox"
+                                    bind:checked={newLibAutoPull}
+                                />
+                                Auto-pull
                             </label>
                         </div>
                     {/if}

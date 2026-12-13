@@ -3,8 +3,8 @@ use crate::{
     commands::{unix_now, AppState},
     metadata::MetadataStore,
     sync::{
-        self, PullResult, PushResult, ResolvedSyncTarget, SyncError,
-        SyncTargetStatus,
+        self, AutoPullSummary, PullResult, PushResult, ResolvedSyncTarget,
+        SyncError, SyncTargetStatus,
     },
 };
 use anyhow::Result;
@@ -28,31 +28,6 @@ pub struct LoadedLibrary {
     pub books: Vec<Book>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum GitProvider {
-    Github,
-    Gitlab,
-    Codeberg,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Theme {
-    Gruvbox,
-    Adwaita,
-    CatppuccinLatte,
-    CatppuccinFrappe,
-    CatppuccinMacchiato,
-    CatppuccinMocha,
-    Nordic,
-    TokyoNight,
-}
-
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct GitRemoteConfig {
     pub provider: GitProvider,
@@ -61,13 +36,16 @@ pub struct GitRemoteConfig {
     pub encrypted: bool,
     #[serde(default)]
     pub password_file: Option<PathBuf>,
+    #[serde(default)]
+    pub auto_pull: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct SecondaryLibraryConfig {
     pub id: String,
     pub name: String,
-    pub local_path: PathBuf,
+    #[serde(default)]
+    pub local_path: Option<PathBuf>,
     #[serde(default)]
     pub git_remote: Option<GitRemoteConfig>,
 }
@@ -90,6 +68,31 @@ pub struct Config {
     pub git_remote: Option<GitRemoteConfig>,
     #[serde(default)]
     pub libraries: Vec<SecondaryLibraryConfig>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum GitProvider {
+    Github,
+    Gitlab,
+    Codeberg,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Theme {
+    Gruvbox,
+    Adwaita,
+    CatppuccinLatte,
+    CatppuccinFrappe,
+    CatppuccinMacchiato,
+    CatppuccinMocha,
+    Nordic,
+    TokyoNight,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_theme() -> Theme {
@@ -232,6 +235,30 @@ pub fn expand_library_path(
     }
 }
 
+pub fn should_auto_pull(remote: &GitRemoteConfig, is_primary: bool) -> bool {
+    match remote.auto_pull {
+        | Some(explicit) => explicit,
+        | None => !is_primary && !remote.encrypted,
+    }
+}
+
+pub fn default_secondary_library_path(
+    library_id: &str,
+    data_local_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+    fallback_data_dir: &Path,
+) -> PathBuf {
+    let base: PathBuf = data_local_dir
+        .map(Path::to_path_buf)
+        .or_else(|| -> Option<PathBuf> {
+            home_dir
+                .map(|h: &Path| -> PathBuf { h.join(".local").join("share") })
+        })
+        .unwrap_or_else(|| -> PathBuf { fallback_data_dir.to_path_buf() });
+
+    base.join("mwaune").join("libraries").join(library_id)
+}
+
 pub fn resolve_library_path(
     cfg: &Config,
     library_id: &str,
@@ -249,11 +276,19 @@ pub fn resolve_library_path(
         })?;
 
     let home: Option<PathBuf> = dirs::home_dir();
-    Ok(expand_library_path(
-        &sec.local_path,
-        &cfg.data_dir,
-        home.as_deref(),
-    ))
+    let local_data: Option<PathBuf> = dirs::data_local_dir();
+
+    Ok(match &sec.local_path {
+        | Some(raw) if !raw.as_os_str().is_empty() => {
+            expand_library_path(raw, &cfg.data_dir, home.as_deref())
+        },
+        | _ => default_secondary_library_path(
+            &sec.id,
+            local_data.as_deref(),
+            home.as_deref(),
+            &cfg.data_dir,
+        ),
+    })
 }
 
 pub fn validate_config(cfg: &Config) -> Result<(), String> {
@@ -278,9 +313,14 @@ pub fn validate_config(cfg: &Config) -> Result<(), String> {
         if lib.name.trim().is_empty() {
             return Err(format!("Library '{id}' name cannot be empty"));
         }
-        if lib.local_path.as_os_str().is_empty() {
+        let has_local_path: bool = lib
+            .local_path
+            .as_ref()
+            .map(|p: &PathBuf| -> bool { !p.as_os_str().is_empty() })
+            .unwrap_or(false);
+        if !has_local_path && lib.git_remote.is_none() {
             return Err(format!(
-                "Library '{id}' local_path cannot be empty"
+                "Library '{id}' requires a local_path or a git_remote"
             ));
         }
         if let Some(ref remote) = lib.git_remote {
@@ -297,7 +337,6 @@ pub fn validate_config(cfg: &Config) -> Result<(), String> {
 
 pub fn load_all_stores(cfg: &Config) -> HashMap<String, MetadataStore> {
     let mut stores: HashMap<String, MetadataStore> = HashMap::new();
-    let home: Option<PathBuf> = dirs::home_dir();
 
     let primary_store: MetadataStore =
         MetadataStore::load(&cfg.data_dir).unwrap_or_default();
@@ -305,14 +344,11 @@ pub fn load_all_stores(cfg: &Config) -> HashMap<String, MetadataStore> {
         stores.insert(PRIMARY_LIBRARY_ID.to_string(), primary_store);
 
     for lib in &cfg.libraries {
-        let resolved: PathBuf = expand_library_path(
-            &lib.local_path,
-            &cfg.data_dir,
-            home.as_deref(),
-        );
-        let store: MetadataStore =
-            MetadataStore::load(&resolved).unwrap_or_default();
-        let _: Option<MetadataStore> = stores.insert(lib.id.clone(), store);
+        if let Ok(resolved) = resolve_library_path(cfg, &lib.id) {
+            let store: MetadataStore =
+                MetadataStore::load(&resolved).unwrap_or_default();
+            let _: Option<MetadataStore> = stores.insert(lib.id.clone(), store);
+        }
     }
 
     stores
@@ -322,7 +358,6 @@ pub fn build_loaded_libraries(
     cfg: &Config,
     stores: &HashMap<String, MetadataStore>,
 ) -> Vec<LoadedLibrary> {
-    let home: Option<PathBuf> = dirs::home_dir();
     let mut out: Vec<LoadedLibrary> =
         Vec::with_capacity(1 + cfg.libraries.len());
 
@@ -348,11 +383,8 @@ pub fn build_loaded_libraries(
     });
 
     for lib in &cfg.libraries {
-        let resolved: PathBuf = expand_library_path(
-            &lib.local_path,
-            &cfg.data_dir,
-            home.as_deref(),
-        );
+        let resolved: PathBuf = resolve_library_path(cfg, &lib.id)
+            .unwrap_or_else(|_| -> PathBuf { cfg.data_dir.clone() });
         let books: Vec<Book> = stores
             .get(&lib.id)
             .map(|s: &MetadataStore| -> Vec<Book> { s.books.clone() })
@@ -522,4 +554,47 @@ pub async fn clear_sync_password(remote_url: String) -> Result<(), String> {
     .await
     .map_err(|e: tokio::task::JoinError| -> String { e.to_string() })?
     .map_err(|e: SyncError| -> String { e.to_string() })
+}
+
+#[tauri::command]
+pub async fn sync_auto_pull_libraries(
+    state: State<'_, AppState>,
+) -> Result<AutoPullSummary, String> {
+    let cfg: Config = state
+        .config
+        .lock()
+        .map_err(
+            |_: PoisonError<MutexGuard<'_, Config>>| -> String {
+                "Config lock poisoned".to_string()
+            },
+        )?
+        .clone();
+
+    let summary: AutoPullSummary =
+        tokio::task::spawn_blocking(move || -> AutoPullSummary {
+            sync::auto_pull_libraries(&cfg)
+        })
+        .await
+        .map_err(|e: tokio::task::JoinError| -> String { e.to_string() })?;
+
+    if !summary.updated.is_empty() {
+        let mut stores: MutexGuard<'_, HashMap<String, MetadataStore>> =
+            state.libraries.lock().map_err(
+                |_: PoisonError<
+                    MutexGuard<'_, HashMap<String, MetadataStore>>,
+                >|
+                 -> String {
+                    "Libraries lock poisoned".to_string()
+                },
+            )?;
+
+        for pull_res in &summary.updated {
+            if let Ok(reloaded) = MetadataStore::load(&pull_res.local_path) {
+                let _: Option<MetadataStore> =
+                    stores.insert(pull_res.library_id.clone(), reloaded);
+            }
+        }
+    }
+
+    Ok(summary)
 }

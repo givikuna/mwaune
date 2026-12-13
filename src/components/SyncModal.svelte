@@ -310,6 +310,9 @@
                                         ? "AES-256-GCM"
                                         : "Unencrypted"}
                                     · secret: {st.secret_source}
+                                    {#if st.auto_pull}
+                                        · auto-pull: ON
+                                    {/if}
                                 </span>
                                 {#if st.encrypted && !st.has_secret}
                                     <span class="warn-tag">

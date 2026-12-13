@@ -103,6 +103,7 @@ export interface RawSyncTargetStatus {
     readonly provider:      GitProvider | null;
     readonly remote_url:    string | null;
     readonly encrypted:     boolean;
+    readonly auto_pull:     boolean;
     readonly has_secret:    boolean;
     readonly secret_source: string;
 }
@@ -290,6 +291,7 @@ export const decodeSyncTargetStatus: (
     provider:      O.fromNullable(raw.provider),
     remote_url:    O.fromNullable(raw.remote_url),
     encrypted:     raw.encrypted,
+    auto_pull:     raw.auto_pull,
     has_secret:    raw.has_secret,
     secret_source: raw.secret_source,
 });

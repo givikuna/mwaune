@@ -24,6 +24,7 @@ import type {
     AddBookPayload,
     AddNoteParams,
     AppError,
+    AutoPullSummary,
     Book,
     BookChapter,
     CitationFormat,
@@ -357,3 +358,9 @@ export const clearSyncPassword: (
     remoteUrl: string,
 ): TE.TaskEither<AppError, void> =>
     callTauri<void>("clear_sync_password", { remoteUrl });
+
+export const syncAutoPullLibraries: () => TE.TaskEither<
+    AppError,
+    AutoPullSummary
+> = (): TE.TaskEither<AppError, AutoPullSummary> =>
+    callTauri<AutoPullSummary>("sync_auto_pull_libraries");

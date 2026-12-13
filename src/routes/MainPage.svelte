@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onMount } from "svelte";
+    import { onDestroy, onMount } from "svelte";
     import * as E from "fp-ts/Either";
     import * as O from "fp-ts/Option";
     import * as TE from "fp-ts/TaskEither";
@@ -8,6 +8,7 @@
         backfillMissingPages,
         deleteBook,
         getLibraryStatus,
+        syncAutoPullLibraries,
         updateBook,
     } from "../lib/api";
     import {
@@ -33,6 +34,7 @@
     import SyncModal from "../components/SyncModal.svelte";
     import type {
         AppError,
+        AutoPullSummary,
         Book,
         FilterOptions,
         LibraryStatus,
@@ -51,6 +53,40 @@
     let deletingBook: Book | null = $state<Book | null>(null);
     let isDeleting: boolean = $state<boolean>(false);
     let focusedIndex: number = $state<number>(0);
+    let autoPullNotice: string | null = $state<string | null>(null);
+    let isAutoPulling: boolean = false;
+    let autoPullTimer: ReturnType<typeof setInterval> | null = null;
+
+    const runAutoPullCheck: () => Promise<void> = async (): Promise<void> => {
+        if (isAutoPulling) {
+            return;
+        }
+        isAutoPulling = true;
+        autoPullNotice = "checking external repos...";
+
+        const res: E.Either<AppError, AutoPullSummary> =
+            await syncAutoPullLibraries()();
+        isAutoPulling = false;
+
+        if (E.isLeft(res)) {
+            autoPullNotice = null;
+            return;
+        }
+
+        const summary: AutoPullSummary = res.right;
+        if (summary.updated.length > 0) {
+            const refreshed: E.Either<AppError, LibraryStatus> =
+                await getLibraryStatus()();
+            if (E.isRight(refreshed)) {
+                applyLibraryStatus(refreshed.right);
+            }
+            autoPullNotice = `pulled ${summary.updated.length} updated repo${summary.updated.length === 1 ? "" : "s"}`;
+        } else if (summary.errors.length > 0) {
+            autoPullNotice = `sync warning (${summary.errors.length} repo${summary.errors.length === 1 ? "" : "s"})`;
+        } else {
+            autoPullNotice = null;
+        }
+    };
 
     const customGenres: readonly string[] = $derived(
         O.isSome($config) ? $config.value.custom_genres : [],
@@ -140,6 +176,16 @@
                 );
                 if (hasMissingPages) {
                     void runBackfillMissingPages(status.config.data_dir);
+                }
+
+                const hasAnyConfiguredRemote: boolean =
+                    status.config.git_remote !== null
+                    || status.config.libraries.some(
+                        (sec: { readonly git_remote: unknown }): boolean =>
+                            sec.git_remote !== null,
+                    );
+                if (hasAnyConfiguredRemote) {
+                    void runAutoPullCheck();
                 }
             },
         ),
@@ -293,6 +339,17 @@
     onMount((): void => {
         $isLoading = true;
         void loadLibrary();
+        autoPullTimer = setInterval((): void => {
+            if (hasAnyRemote) {
+                void runAutoPullCheck();
+            }
+        }, 300_000);
+    });
+
+    onDestroy((): void => {
+        if (autoPullTimer !== null) {
+            clearInterval(autoPullTimer);
+        }
     });
 </script>
 
@@ -471,6 +528,9 @@
             <span><kbd class="kbd">S</kbd> sync</span>
         </div>
         <span class="status-count">
+            {#if autoPullNotice}
+                {autoPullNotice} ·
+            {/if}
             {$filteredBooks.length} / {$books.length} items
         </span>
     </footer>

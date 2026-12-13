@@ -8,6 +8,27 @@ use crate::config::{GitProvider, GitRemoteConfig};
 use crate::sync::manifest::{VaultManifest, MANIFEST_FILENAME};
 use crate::sync::SyncError;
 
+pub const LAST_PULL_SHA_FILE: &str = ".mwaune-last-pull-sha";
+
+pub struct GitPushOutput {
+    pub branch: String,
+    pub default_branch: String,
+    pub commit_sha: String,
+    pub pr_url: Option<String>,
+}
+
+pub enum PulledRepoContent {
+    Vault {
+        manifest: VaultManifest,
+        chunk_blobs: Vec<Vec<u8>>,
+        commit_sha: String,
+    },
+    PlainDir {
+        repo_dir: PathBuf,
+        commit_sha: String,
+    },
+}
+
 pub fn make_sync_branch_name(now_unix: i64) -> String {
     let stamp: String = DateTime::<Utc>::from_timestamp(now_unix, 0)
         .map(|dt: DateTime<Utc>| -> String {
@@ -208,13 +229,6 @@ fn remove_stale_vault_files(repo_dir: &Path) -> Result<(), SyncError> {
     Ok(())
 }
 
-pub struct GitPushOutput {
-    pub branch: String,
-    pub default_branch: String,
-    pub commit_sha: String,
-    pub pr_url: Option<String>,
-}
-
 pub fn push_vault_branch(
     remote: &GitRemoteConfig,
     manifest: &VaultManifest,
@@ -321,9 +335,116 @@ pub fn push_vault_branch(
     })
 }
 
-pub fn pull_vault_files(
+pub fn read_last_pull_sha(local_path: &Path) -> Option<String> {
+    fs::read_to_string(local_path.join(LAST_PULL_SHA_FILE))
+        .ok()
+        .map(|s: String| -> String { s.trim().to_string() })
+        .filter(|s: &String| -> bool { !s.is_empty() })
+}
+
+pub fn write_last_pull_sha(
+    local_path: &Path,
+    sha: &str,
+) -> Result<(), SyncError> {
+    fs::create_dir_all(local_path).map_err(
+        |e: std::io::Error| -> SyncError {
+            SyncError::Git(format!(
+                "Failed creating {}: {e}",
+                local_path.display()
+            ))
+        },
+    )?;
+    fs::write(local_path.join(LAST_PULL_SHA_FILE), sha).map_err(
+        |e: std::io::Error| -> SyncError {
+            SyncError::Git(format!(
+                "Failed writing {LAST_PULL_SHA_FILE}: {e}"
+            ))
+        },
+    )
+}
+
+fn read_checked_out_repo(
+    repo_dir: &Path,
+    default_branch: &str,
+) -> Result<PulledRepoContent, SyncError> {
+    let base_ref: String = format!("origin/{default_branch}");
+    let _: String = run_git(
+        Some(repo_dir),
+        &["checkout", "--force", &base_ref],
+    )?;
+
+    let commit_sha: String = run_git(Some(repo_dir), &["rev-parse", "HEAD"])?;
+    let manifest_path: PathBuf = repo_dir.join(MANIFEST_FILENAME);
+
+    if manifest_path.is_file() {
+        let manifest_raw: String = fs::read_to_string(&manifest_path).map_err(
+            |e: std::io::Error| -> SyncError {
+                SyncError::InvalidManifest(format!(
+                    "Unreadable {MANIFEST_FILENAME}: {e}"
+                ))
+            },
+        )?;
+
+        let manifest: VaultManifest = serde_json::from_str(&manifest_raw)
+            .map_err(|e: serde_json::Error| -> SyncError {
+                SyncError::InvalidManifest(format!(
+                    "Malformed {MANIFEST_FILENAME}: {e}"
+                ))
+            })?;
+
+        let mut chunk_blobs: Vec<Vec<u8>> =
+            Vec::with_capacity(manifest.chunks.len());
+        for entry in &manifest.chunks {
+            let chunk_path: PathBuf = repo_dir.join(&entry.filename);
+            let bytes: Vec<u8> = fs::read(&chunk_path).map_err(
+                |e: std::io::Error| -> SyncError {
+                    SyncError::Git(format!(
+                        "Missing chunk file {}: {e}",
+                        entry.filename
+                    ))
+                },
+            )?;
+            chunk_blobs.push(bytes);
+        }
+
+        return Ok(PulledRepoContent::Vault {
+            manifest,
+            chunk_blobs,
+            commit_sha,
+        });
+    }
+
+    if repo_dir.join("metadata.json").is_file() {
+        return Ok(PulledRepoContent::PlainDir {
+            repo_dir: repo_dir.to_path_buf(),
+            commit_sha,
+        });
+    }
+
+    Err(SyncError::InvalidManifest(format!(
+        "Repository contains neither {MANIFEST_FILENAME} nor metadata.json"
+    )))
+}
+
+pub fn pull_repo_content(
     remote: &GitRemoteConfig,
-) -> Result<(VaultManifest, Vec<Vec<u8>>, String), SyncError> {
+) -> Result<PulledRepoContent, SyncError> {
+    let repo_dir: PathBuf = ensure_working_clone(&remote.url)?;
+    let default_branch: String = detect_default_branch(&repo_dir);
+
+    if !remote_branch_exists(&repo_dir, &default_branch) {
+        return Err(SyncError::Git(format!(
+            "Remote repository has no '{default_branch}' branch yet"
+        )));
+    }
+
+    read_checked_out_repo(&repo_dir, &default_branch)
+}
+
+pub fn pull_repo_content_if_updated(
+    remote: &GitRemoteConfig,
+    local_path: &Path,
+) -> Result<Option<PulledRepoContent>, SyncError> {
     let repo_dir: PathBuf = ensure_working_clone(&remote.url)?;
     let default_branch: String = detect_default_branch(&repo_dir);
 
@@ -334,43 +455,14 @@ pub fn pull_vault_files(
     }
 
     let base_ref: String = format!("origin/{default_branch}");
-    let _: String = run_git(
-        Some(&repo_dir),
-        &["checkout", "--force", &base_ref],
-    )?;
+    let remote_sha: String =
+        run_git(Some(&repo_dir), &["rev-parse", &base_ref])?;
+    let local_meta_exists: bool = local_path.join("metadata.json").is_file();
+    let last_sha: Option<String> = read_last_pull_sha(local_path);
 
-    let commit_sha: String = run_git(Some(&repo_dir), &["rev-parse", "HEAD"])?;
-    let manifest_path: PathBuf = repo_dir.join(MANIFEST_FILENAME);
-    let manifest_raw: String = fs::read_to_string(&manifest_path).map_err(
-        |e: std::io::Error| -> SyncError {
-            SyncError::InvalidManifest(format!(
-                "Missing or unreadable {MANIFEST_FILENAME}: {e}"
-            ))
-        },
-    )?;
-
-    let manifest: VaultManifest = serde_json::from_str(&manifest_raw).map_err(
-        |e: serde_json::Error| -> SyncError {
-            SyncError::InvalidManifest(format!(
-                "Malformed {MANIFEST_FILENAME}: {e}"
-            ))
-        },
-    )?;
-
-    let mut chunk_blobs: Vec<Vec<u8>> =
-        Vec::with_capacity(manifest.chunks.len());
-    for entry in &manifest.chunks {
-        let chunk_path: PathBuf = repo_dir.join(&entry.filename);
-        let bytes: Vec<u8> = fs::read(&chunk_path).map_err(
-            |e: std::io::Error| -> SyncError {
-                SyncError::Git(format!(
-                    "Missing chunk file {}: {e}",
-                    entry.filename
-                ))
-            },
-        )?;
-        chunk_blobs.push(bytes);
+    if local_meta_exists && last_sha.as_deref() == Some(remote_sha.as_str()) {
+        return Ok(None);
     }
 
-    Ok((manifest, chunk_blobs, commit_sha))
+    read_checked_out_repo(&repo_dir, &default_branch).map(Some)
 }
