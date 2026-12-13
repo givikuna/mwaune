@@ -77,6 +77,10 @@ The Home Manager and NixOS modules install `mwaune`, export `MWAUNE_DATA_DIR`, a
 - On Home Manager, `manageConfig` defaults to `true` and `dataDir` defaults to `~/.mwaune` (created automatically on switch).
 - On NixOS, `manageSystemConfig` defaults to `false` and `dataDir` defaults to `/var/lib/mwaune`. Set `manageSystemConfig = true;` (plus `user` and `group`) if you want NixOS to symlink `config.json` for a shared or mounted directory.
 
+### Docs
+
+For an in-depth explanation go to <a href="./docs/options.md">./docs/options.md</a>
+
 ### Example Config (Home Manager)
 
 ```nix
