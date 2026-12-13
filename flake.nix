@@ -102,6 +102,16 @@
             version = "0.1.0";
             src = ./.;
 
+            cargoBuildOptions =
+              opts:
+              opts
+              ++ [
+                "-p"
+                "mwaune"
+                "--features"
+                "custom-protocol"
+              ];
+
             nativeBuildInputs = with pkgs; [
               pkg-config
               makeWrapper
