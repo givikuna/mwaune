@@ -1,4 +1,5 @@
 export type PdfJsModule = typeof import("pdfjs-dist/legacy/build/pdf.mjs");
+export type PdfLoadingTask = ReturnType<PdfJsModule["getDocument"]>;
 
 interface WorkerUrlModule {
     readonly default: string;
@@ -15,7 +16,6 @@ const initPdfJs: () => Promise<PdfJsModule> =
             ]);
 
         pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
-
         return pdfjsLib;
     };
 
@@ -29,3 +29,26 @@ export const loadPdfJs: () => Promise<PdfJsModule> =
         }
         return cachedPdfJsPromise;
     };
+
+const buildPdfAssetUrl: (folder: string) => string = (
+    folder: string,
+): string => {
+    const rawBase: string = import.meta.env.BASE_URL;
+    const base: string = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
+    return new URL(`${base}pdfjs/${folder}/`, window.location.origin).href;
+};
+
+export const openPdfDocument: (
+    bytes: ArrayBuffer,
+) => Promise<PdfLoadingTask> = async (
+    bytes: ArrayBuffer,
+): Promise<PdfLoadingTask> => {
+    const pdfjsLib: PdfJsModule = await loadPdfJs();
+    return pdfjsLib.getDocument({
+        data:                new Uint8Array(bytes),
+        wasmUrl:             buildPdfAssetUrl("wasm"),
+        cMapUrl:             buildPdfAssetUrl("cmaps"),
+        cMapPacked:          true,
+        standardFontDataUrl: buildPdfAssetUrl("standard_fonts"),
+    });
+};

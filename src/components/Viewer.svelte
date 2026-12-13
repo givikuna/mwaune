@@ -1,11 +1,6 @@
 <script lang="ts">
     import { onDestroy, onMount, tick, untrack } from "svelte";
-    import type {
-        PDFDocumentLoadingTask,
-        PDFDocumentProxy,
-        PDFPageProxy,
-    } from "pdfjs-dist";
-    import { loadPdfJs, type PdfJsModule } from "../lib/pdfjs";
+    import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
     import * as E from "fp-ts/Either";
     import * as O from "fp-ts/Option";
     import {
@@ -25,6 +20,12 @@
         notesForPage,
     } from "../lib/highlights";
     import { extractCalmPage } from "../lib/pdfCalm";
+    import {
+        loadPdfJs,
+        openPdfDocument,
+        type PdfJsModule,
+        type PdfLoadingTask,
+    } from "../lib/pdfjs";
     import { markLibraryDirty } from "../lib/stores";
     import NoteList from "./NoteList.svelte";
     import NotePopover, { type PopoverMode } from "./NotePopover.svelte";
@@ -39,6 +40,8 @@
         PdfDarkMode,
         Progress,
     } from "../lib/types";
+
+    type PdfRenderTask = ReturnType<PDFPageProxy["render"]>;
 
     const MIN_SCALE: number = 0.7;
     const MAX_SCALE: number = 2.6;
@@ -76,31 +79,38 @@
     const isPdf: boolean = $derived(book.file_type === "pdf");
 
     let pdfjsLib: PdfJsModule | null = null;
-    let loadingTask: PDFDocumentLoadingTask | null = null;
+    let loadingTask: PdfLoadingTask | null = null;
     let pdfDoc: PDFDocumentProxy | null = $state<PDFDocumentProxy | null>(null);
-    let defaultPageSize: PageSize = $state({ width: 820, height: 1060 });
-    let scale: number = $state(DEFAULT_SCALE);
+    let defaultPageSize: PageSize = $state<PageSize>({
+        width:  820,
+        height: 1060,
+    });
+    let scale: number = $state<number>(DEFAULT_SCALE);
 
-    let chapters: readonly BookChapter[] = $state([]);
-    let isLoadingBook: boolean = $state(true);
+    let chapters: readonly BookChapter[] = $state<readonly BookChapter[]>([]);
+    let isLoadingBook: boolean = $state<boolean>(true);
 
-    let totalPages: number = $state(0);
+    let totalPages: number = $state<number>(0);
 
-    let currentPage: number = $state(
+    let currentPage: number = $state<number>(
         untrack((): number => Math.max(1, book.progress.page)),
     );
-    let lastSavedPage: number = $state(
+    let lastSavedPage: number = $state<number>(
         untrack((): number => book.progress.page),
     );
-    let darkMode: PdfDarkMode = $state(
+    let darkMode: PdfDarkMode = $state<PdfDarkMode>(
         untrack((): PdfDarkMode => book.pdf_dark_mode),
     );
-    let calmMode: boolean = $state(untrack((): boolean => calmModeDefault));
+    let calmMode: boolean = $state<boolean>(
+        untrack((): boolean => calmModeDefault),
+    );
 
-    let calmCache: Readonly<Record<number, CalmPageContent>> = $state({});
+    let calmCache: Readonly<Record<number, CalmPageContent>> = $state<
+        Readonly<Record<number, CalmPageContent>>
+    >({});
     let calmInFlight: Set<number> = new Set<number>();
 
-    let notes: readonly Note[] = $state([]);
+    let notes: readonly Note[] = $state<readonly Note[]>([]);
     let viewerError: string | null = $state<string | null>(null);
 
     let highlightMode: boolean = $state<boolean>(false);
@@ -119,9 +129,14 @@
     let pageWrapRefs: (HTMLElement | null)[] = [];
     let renderedPages: Set<number> = new Set<number>();
     let renderingPages: Set<number> = new Set<number>();
+    let activeRenderTasks: Map<number, PdfRenderTask> = new Map<
+        number,
+        PdfRenderTask
+    >();
     let pageObserver: IntersectionObserver | null = null;
     let progressTimer: ReturnType<typeof setInterval> | null = null;
     let renderGeneration: number = 0;
+    let needsInitialScroll: boolean = true;
 
     const activeNoteId: string | null = $derived(
         popover?.kind === "view" ? popover.note.id : null,
@@ -130,6 +145,20 @@
     const activeChapter: BookChapter | undefined = $derived(
         !isPdf ? chapters[currentPage - 1] : undefined,
     );
+
+    const isCancelledError: (err: unknown) => boolean = (
+        err: unknown,
+    ): boolean =>
+        err instanceof Error
+        && (err.name === "RenderingCancelledException"
+            || err.message.includes("Rendering cancelled"));
+
+    const cancelAllRenderTasks: () => void = (): void => {
+        for (const task of activeRenderTasks.values()) {
+            task.cancel();
+        }
+        activeRenderTasks.clear();
+    };
 
     const persistProgressIfDirty: () => Promise<void> =
         async (): Promise<void> => {
@@ -224,7 +253,16 @@
             return;
         }
 
+        const prevTask: PdfRenderTask | undefined =
+            activeRenderTasks.get(pageNum);
+        if (prevTask) {
+            prevTask.cancel();
+            activeRenderTasks.delete(pageNum);
+        }
+
         renderingPages.add(pageNum);
+        let currentTask: PdfRenderTask | null = null;
+
         try {
             const page: PDFPageProxy = await doc.getPage(pageNum);
             if (gen !== renderGeneration) {
@@ -233,17 +271,49 @@
 
             const viewport: ReturnType<PDFPageProxy["getViewport"]> =
                 page.getViewport({ scale });
-            canvas.width = viewport.width;
-            canvas.height = viewport.height;
+            const outputScale: number = Math.min(
+                window.devicePixelRatio || 1,
+                2,
+            );
+
+            canvas.width = Math.floor(viewport.width * outputScale);
+            canvas.height = Math.floor(viewport.height * outputScale);
+            canvas.style.width = `${viewport.width}px`;
+            canvas.style.height = `${viewport.height}px`;
 
             const ctx: CanvasRenderingContext2D | null =
                 canvas.getContext("2d");
             if (ctx) {
-                await page.render({ canvasContext: ctx, viewport, canvas })
-                    .promise;
+                const renderTask: PdfRenderTask =
+                    outputScale !== 1
+                        ? page.render({
+                              canvasContext: ctx,
+                              viewport,
+                              canvas,
+                              transform:     [
+                                  outputScale,
+                                  0,
+                                  0,
+                                  outputScale,
+                                  0,
+                                  0,
+                              ],
+                          })
+                        : page.render({
+                              canvasContext: ctx,
+                              viewport,
+                              canvas,
+                          });
+                currentTask = renderTask;
+                activeRenderTasks.set(pageNum, renderTask);
+                await renderTask.promise;
             }
 
-            if (textLayerEl && gen === renderGeneration) {
+            if (gen !== renderGeneration) {
+                return;
+            }
+
+            if (textLayerEl) {
                 textLayerEl.replaceChildren();
                 const textContent: Awaited<
                     ReturnType<PDFPageProxy["getTextContent"]>
@@ -251,25 +321,31 @@
                 if (gen !== renderGeneration) {
                     return;
                 }
-
                 const lib: PdfJsModule = pdfjsLib ?? (await loadPdfJs());
-
                 pdfjsLib = lib;
-
                 const textLayer: InstanceType<PdfJsModule["TextLayer"]> =
                     new lib.TextLayer({
                         textContentSource: textContent,
                         container:         textLayerEl,
                         viewport,
                     });
-
                 await textLayer.render();
             }
 
             if (gen === renderGeneration) {
                 renderedPages.add(pageNum);
             }
+        } catch (err: unknown) {
+            if (!isCancelledError(err) && gen === renderGeneration) {
+                viewerError = err instanceof Error ? err.message : String(err);
+            }
         } finally {
+            if (
+                currentTask !== null
+                && activeRenderTasks.get(pageNum) === currentTask
+            ) {
+                activeRenderTasks.delete(pageNum);
+            }
             renderingPages.delete(pageNum);
         }
     };
@@ -278,11 +354,9 @@
         centerPage: number,
     ): void => {
         const doc: PDFDocumentProxy | null = pdfDoc;
-
         if (!doc) {
             return;
         }
-
         const gen: number = renderGeneration;
         const lo: number = Math.max(1, centerPage - PAGE_BUFFER);
         const hi: number = Math.min(doc.numPages, centerPage + PAGE_BUFFER);
@@ -296,16 +370,39 @@
         }
     };
 
-    const setupPageObserver: () => Promise<void> = async (): Promise<void> => {
+    const setupPageObserver: (gen: number) => Promise<void> = async (
+        gen: number,
+    ): Promise<void> => {
         pageObserver?.disconnect();
         await tick();
 
-        if (!viewportRef || !isPdf || totalPages === 0) {
+        if (
+            gen !== renderGeneration
+            || !viewportRef
+            || !isPdf
+            || totalPages === 0
+        ) {
             return;
+        }
+
+        const startPage: number = untrack((): number => currentPage);
+        if (needsInitialScroll) {
+            needsInitialScroll = false;
+            if (startPage > 1) {
+                const targetEl: HTMLElement | null | undefined =
+                    pageWrapRefs[startPage - 1];
+                targetEl?.scrollIntoView({
+                    behavior: "instant",
+                    block:    "start",
+                });
+            }
         }
 
         const observer: IntersectionObserver = new IntersectionObserver(
             (entries: IntersectionObserverEntry[]): void => {
+                if (gen !== renderGeneration) {
+                    return;
+                }
                 let bestPage: number | null = null;
                 let bestRatio: number = 0;
 
@@ -348,7 +445,7 @@
         }
 
         pageObserver = observer;
-        renderWindowAround(currentPage);
+        renderWindowAround(startPage);
     };
 
     const scrollToPage: (pageNum: number, behavior?: ScrollBehavior) => void = (
@@ -627,28 +724,40 @@
         }
     };
 
-    // Re-bind observer and re-render visible PDF pages when calmMode or zoom changes
+    // Single owner of PDF page observer & rendering across initial mount, zoom, and calm mode
     $effect(() => {
         const _calm: boolean = calmMode;
-        const _scale: number = scale;
+        const currentScale: number = scale;
         const doc: PDFDocumentProxy | null = pdfDoc;
         if (!doc || !isPdf) {
             return;
         }
 
         renderGeneration += 1;
+        const gen: number = renderGeneration;
+        cancelAllRenderTasks();
+        pageObserver?.disconnect();
         renderedPages = new Set<number>();
         renderingPages = new Set<number>();
         void _calm;
-        void _scale;
 
-        void doc.getPage(1).then((p1: PDFPageProxy): void => {
-            const vp: ReturnType<PDFPageProxy["getViewport"]> = p1.getViewport({
-                scale,
+        void doc
+            .getPage(1)
+            .then((p1: PDFPageProxy): void => {
+                if (gen !== renderGeneration) {
+                    return;
+                }
+                const vp: ReturnType<PDFPageProxy["getViewport"]> =
+                    p1.getViewport({ scale: currentScale });
+                defaultPageSize = { width: vp.width, height: vp.height };
+                void setupPageObserver(gen);
+            })
+            .catch((err: unknown): void => {
+                if (gen === renderGeneration && !isCancelledError(err)) {
+                    viewerError =
+                        err instanceof Error ? err.message : String(err);
+                }
             });
-            defaultPageSize = { width: vp.width, height: vp.height };
-            void setupPageObserver();
-        });
     });
 
     onMount(async (): Promise<void> => {
@@ -669,35 +778,26 @@
                 return;
             }
 
-            const lib: PdfJsModule = await loadPdfJs();
-            pdfjsLib = lib;
+            try {
+                pdfjsLib = await loadPdfJs();
+                loadingTask = await openPdfDocument(bytesResult.right);
+                const doc: PDFDocumentProxy = await loadingTask.promise;
 
-            loadingTask = lib.getDocument({
-                data: new Uint8Array(bytesResult.right),
-            });
-
-            const doc: PDFDocumentProxy = await loadingTask.promise;
-            const firstPage: PDFPageProxy = await doc.getPage(1);
-            const vp: ReturnType<PDFPageProxy["getViewport"]> =
-                firstPage.getViewport({ scale });
-
-            defaultPageSize = { width: vp.width, height: vp.height };
-            pdfDoc = doc;
-            totalPages = doc.numPages;
-            currentPage = Math.max(
-                1,
-                Math.min(doc.numPages, book.progress.page || 1),
-            );
-            isLoadingBook = false;
-
-            await setupPageObserver();
-            if (currentPage > 1) {
-                scrollToPage(currentPage, "instant");
+                totalPages = doc.numPages;
+                currentPage = Math.max(
+                    1,
+                    Math.min(doc.numPages, book.progress.page || 1),
+                );
+                isLoadingBook = false;
+                pdfDoc = doc;
+            } catch (err: unknown) {
+                viewerError = err instanceof Error ? err.message : String(err);
+                isLoadingBook = false;
+                return;
             }
         } else {
             const chaptersResult: E.Either<AppError, readonly BookChapter[]> =
                 await getBookChapters(book.library_id, book.id)();
-
             if (E.isLeft(chaptersResult)) {
                 viewerError = chaptersResult.left.message;
                 isLoadingBook = false;
@@ -719,6 +819,7 @@
 
     onDestroy((): void => {
         renderGeneration += 1;
+        cancelAllRenderTasks();
         pageObserver?.disconnect();
         if (progressTimer) {
             clearInterval(progressTimer);
