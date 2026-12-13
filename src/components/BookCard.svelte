@@ -7,6 +7,7 @@
 
     interface Props {
         readonly book:         Book;
+        readonly libraryBadge: string | null;
         readonly focused:      boolean;
         readonly onFocus:      () => void;
         readonly onOpen:       () => void;
@@ -18,6 +19,7 @@
 
     let {
         book,
+        libraryBadge,
         focused,
         onFocus,
         onOpen,
@@ -27,10 +29,11 @@
         onDelete,
     }: Props = $props();
 
-    let coverUrl: string | null = $state(null);
+    let coverUrl: string | null = $state<string | null>(null);
 
     $effect(() => {
         const hasCover: boolean = O.isSome(book.cover_file);
+        const libraryId: string = book.library_id;
         const bookId: string = book.id;
         const coverKey: string = O.isSome(book.cover_file)
             ? book.cover_file.value
@@ -44,7 +47,7 @@
         let cancelled: boolean = false;
         let createdUrl: string | null = null;
 
-        void readBookCover(bookId)().then(
+        void readBookCover(libraryId, bookId)().then(
             (res: E.Either<unknown, ArrayBuffer>): void => {
                 if (cancelled || E.isLeft(res)) {
                     return;
@@ -116,6 +119,11 @@
         </div>
 
         <div class="book-meta">
+            {#if libraryBadge}
+                <span class="badge lib-badge">
+                    [{libraryBadge}]
+                </span>
+            {/if}
             <span class="badge muted">
                 [{formatBookType(book.book_type)}]
             </span>
@@ -256,5 +264,9 @@
     }
     .read-status {
         color: var(--accent-2);
+    }
+    .lib-badge {
+        color: var(--info);
+        font-size: 0.82rem;
     }
 </style>

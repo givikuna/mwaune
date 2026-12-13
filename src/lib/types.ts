@@ -78,7 +78,11 @@ export interface GeneratedCitation {
 export type Route =
     | { readonly page: "main" }
     | { readonly page: "settings" }
-    | { readonly page: "book"; readonly bookId: string };
+    | {
+          readonly page:      "book";
+          readonly libraryId: string;
+          readonly bookId:    string;
+      };
 
 // ---------- domain models ----------
 
@@ -130,6 +134,7 @@ export interface AcademicMetadata {
 }
 
 export interface Book {
+    readonly library_id:    string;
     readonly id:            string;
     readonly title:         string;
     readonly authors:       readonly string[];
@@ -148,7 +153,9 @@ export interface Book {
     readonly academic_meta: Option<AcademicMetadata>;
 }
 
-export type GitProvider = "github" | "gitlab" | "codeberg";
+export const ALL_GIT_PROVIDERS = ["github", "gitlab", "codeberg"] as const;
+
+export type GitProvider = (typeof ALL_GIT_PROVIDERS)[number];
 
 export interface GitRemoteConfig {
     readonly provider:      GitProvider;
@@ -175,10 +182,60 @@ export interface Config {
     readonly libraries:             readonly SecondaryLibraryConfig[];
 }
 
+export interface LoadedLibrary {
+    readonly id:         string;
+    readonly name:       string;
+    readonly local_path: string;
+    readonly is_primary: boolean;
+    readonly books:      readonly Book[];
+}
+
+export interface LibraryMeta {
+    readonly id:         string;
+    readonly name:       string;
+    readonly local_path: string;
+    readonly is_primary: boolean;
+    readonly has_remote: boolean;
+}
+
+export interface LibrarySummary extends LibraryMeta {
+    readonly book_count: number;
+}
+
 export interface LibraryStatus {
     readonly config:             Config;
     readonly nix_managed_config: boolean;
-    readonly books:              readonly Book[];
+    readonly libraries:          readonly LoadedLibrary[];
+}
+
+export interface SyncTargetStatus {
+    readonly library_id:    string;
+    readonly local_path:    string;
+    readonly provider:      Option<GitProvider>;
+    readonly remote_url:    Option<string>;
+    readonly encrypted:     boolean;
+    readonly has_secret:    boolean;
+    readonly secret_source: string;
+}
+
+export interface PushResult {
+    readonly library_id:     string;
+    readonly branch:         string;
+    readonly default_branch: string;
+    readonly commit_sha:     string;
+    readonly pr_url:         Option<string>;
+    readonly total_bytes:    number;
+    readonly chunk_count:    number;
+    readonly encrypted:      boolean;
+}
+
+export interface PullResult {
+    readonly library_id:  string;
+    readonly local_path:  string;
+    readonly commit_sha:  string;
+    readonly total_bytes: number;
+    readonly chunk_count: number;
+    readonly encrypted:   boolean;
 }
 
 export interface ExtractedMetadata {
@@ -215,6 +272,7 @@ export interface CalmPageContent {
 // ---------- filters ----------
 
 export interface FilterOptions {
+    readonly library_id:  Option<string>;
     readonly query:       Option<string>;
     readonly author:      Option<string>;
     readonly genre:       Option<string>;
@@ -258,12 +316,13 @@ export interface UpdateBookPayload {
 }
 
 export interface AddNoteParams {
-    readonly bookId: string;
-    readonly page:   number;
-    readonly quote:  Option<string>;
-    readonly text:   string;
-    readonly color:  HighlightColor;
-    readonly rects:  readonly HighlightRect[];
+    readonly libraryId: string;
+    readonly bookId:    string;
+    readonly page:      number;
+    readonly quote:     Option<string>;
+    readonly text:      string;
+    readonly color:     HighlightColor;
+    readonly rects:     readonly HighlightRect[];
 }
 
 // ---------- errors ----------

@@ -4,28 +4,40 @@
     import * as O from "fp-ts/Option";
     import * as TE from "fp-ts/TaskEither";
     import { pipe } from "fp-ts/function";
-    import { deleteBook, getLibraryStatus, updateBook } from "../lib/api";
     import {
+        backfillMissingPages,
+        deleteBook,
+        getLibraryStatus,
+        updateBook,
+    } from "../lib/api";
+    import {
+        applyLibraryStatus,
+        applyLoadedLibraries,
         books,
         config,
+        dirtyLibraries,
         error,
         filteredBooks,
         filters,
         isLoading,
-        nixManagedConfig,
+        librarySummaries,
+        markLibraryDirty,
         route,
     } from "../lib/stores";
-    import { emptyUpdateBookPayload } from "../lib/utils";
+    import { bookKey, emptyUpdateBookPayload } from "../lib/utils";
     import AddBookModal from "../components/AddBookModal.svelte";
     import BookCard from "../components/BookCard.svelte";
     import CitationModal from "../components/CitationModal.svelte";
     import EditBookModal from "../components/EditBookModal.svelte";
     import FilterBar from "../components/FilterBar.svelte";
+    import SyncModal from "../components/SyncModal.svelte";
     import type {
         AppError,
         Book,
         FilterOptions,
         LibraryStatus,
+        LibrarySummary,
+        LoadedLibrary,
     } from "../lib/types";
 
     let searchQuery: string = $state<string>("");
@@ -33,6 +45,7 @@
         null,
     );
     let showAddModal: boolean = $state<boolean>(false);
+    let showSyncModal: boolean = $state<boolean>(false);
     let editingBook: Book | null = $state<Book | null>(null);
     let citingBook: Book | null = $state<Book | null>(null);
     let deletingBook: Book | null = $state<Book | null>(null);
@@ -45,6 +58,70 @@
     const customTypes: readonly string[] = $derived(
         O.isSome($config) ? $config.value.custom_types : [],
     );
+    const activeLibraryScope: string | null = $derived(
+        O.isSome($filters.library_id) ? $filters.library_id.value : null,
+    );
+    const hasAnyRemote: boolean = $derived(
+        $librarySummaries.some(
+            (lib: LibrarySummary): boolean => lib.has_remote,
+        ),
+    );
+    const dirtyCount: number = $derived($dirtyLibraries.size);
+
+    const libraryNameFor: (libId: string) => string = (libId: string): string =>
+        $librarySummaries.find((s: LibrarySummary): boolean => s.id === libId)
+            ?.name ?? libId;
+
+    const setLibraryScope: (next: O.Option<string>) => void = (
+        next: O.Option<string>,
+    ): void => {
+        filters.update((prev: FilterOptions): FilterOptions => ({
+            ...prev,
+            library_id: next,
+        }));
+    };
+
+    const cycleLibraryScope: (delta: number) => void = (
+        delta: number,
+    ): void => {
+        if ($librarySummaries.length <= 1) {
+            return;
+        }
+        const scopes: readonly O.Option<string>[] = [
+            O.none,
+            ...$librarySummaries.map((lib: LibrarySummary): O.Option<string> =>
+                O.some(lib.id),
+            ),
+        ];
+        const currentIdx: number = scopes.findIndex(
+            (scope: O.Option<string>): boolean =>
+                O.isNone(scope)
+                    ? O.isNone($filters.library_id)
+                    : O.isSome($filters.library_id)
+                      && scope.value === $filters.library_id.value,
+        );
+        const startIdx: number = currentIdx >= 0 ? currentIdx : 0;
+        const nextIdx: number =
+            (startIdx + delta + scopes.length) % scopes.length;
+        const nextScope: O.Option<string> | undefined = scopes[nextIdx];
+        if (nextScope) {
+            setLibraryScope(nextScope);
+        }
+    };
+
+    const runBackfillMissingPages: (
+        targetDataDir: string,
+    ) => Promise<void> = async (targetDataDir: string): Promise<void> => {
+        const res: E.Either<AppError, readonly LoadedLibrary[]> =
+            await backfillMissingPages()();
+        if (
+            E.isRight(res)
+            && O.isSome($config)
+            && $config.value.data_dir === targetDataDir
+        ) {
+            applyLoadedLibraries(res.right, $config.value);
+        }
+    };
 
     const loadLibrary: () => Promise<void> = pipe(
         getLibraryStatus(),
@@ -54,10 +131,16 @@
                 $isLoading = false;
             },
             (status: LibraryStatus): void => {
-                $books = status.books;
-                $config = O.some(status.config);
-                $nixManagedConfig = status.nix_managed_config;
+                applyLibraryStatus(status);
                 $isLoading = false;
+
+                const hasMissingPages: boolean = status.libraries.some(
+                    (lib: LoadedLibrary): boolean =>
+                        lib.books.some((b: Book): boolean => O.isNone(b.pages)),
+                );
+                if (hasMissingPages) {
+                    void runBackfillMissingPages(status.config.data_dir);
+                }
             },
         ),
     );
@@ -69,10 +152,17 @@
             return;
         }
         isDeleting = true;
-        const res: E.Either<AppError, void> = await deleteBook(book.id)();
+        const res: E.Either<AppError, void> = await deleteBook(
+            book.library_id,
+            book.id,
+        )();
         isDeleting = false;
         if (E.isRight(res)) {
-            $books = $books.filter((b: Book): boolean => b.id !== book.id);
+            $books = $books.filter(
+                (b: Book): boolean =>
+                    !(b.id === book.id && b.library_id === book.library_id),
+            );
+            markLibraryDirty(book.library_id);
             deletingBook = null;
         } else {
             $error = O.some(res.left);
@@ -83,15 +173,22 @@
     const handleToggleRead: (book: Book) => Promise<void> = async (
         book: Book,
     ): Promise<void> => {
-        const res: E.Either<AppError, Book> = await updateBook(book.id, {
-            ...emptyUpdateBookPayload,
-            read: O.some(!book.read),
-        })();
+        const res: E.Either<AppError, Book> = await updateBook(
+            book.library_id,
+            book.id,
+            {
+                ...emptyUpdateBookPayload,
+                read: O.some(!book.read),
+            },
+        )();
         if (E.isRight(res)) {
             const updated: Book = res.right;
             $books = $books.map((b: Book): Book =>
-                b.id === updated.id ? updated : b,
+                b.id === updated.id && b.library_id === updated.library_id
+                    ? updated
+                    : b,
             );
+            markLibraryDirty(updated.library_id);
         } else {
             $error = O.some(res.left);
         }
@@ -110,7 +207,7 @@
             }
             return;
         }
-        if (showAddModal || citingBook || editingBook) {
+        if (showAddModal || showSyncModal || citingBook || editingBook) {
             return;
         }
         if (
@@ -132,6 +229,15 @@
             showAddModal = true;
         } else if (e.key === "s") {
             $route = { page: "settings" };
+        } else if (e.key === "S") {
+            e.preventDefault();
+            showSyncModal = true;
+        } else if (e.key === "[") {
+            e.preventDefault();
+            cycleLibraryScope(-1);
+        } else if (e.key === "]") {
+            e.preventDefault();
+            cycleLibraryScope(1);
         } else if (e.key === "j" || e.key === "ArrowDown") {
             e.preventDefault();
             focusedIndex = Math.min(
@@ -144,7 +250,11 @@
         } else if (e.key === "Enter") {
             const target: Book | undefined = $filteredBooks[focusedIndex];
             if (target) {
-                $route = { page: "book", bookId: target.id };
+                $route = {
+                    page:      "book",
+                    libraryId: target.library_id,
+                    bookId:    target.id,
+                };
             }
         } else if (e.key === "c") {
             const target: Book | undefined = $filteredBooks[focusedIndex];
@@ -205,6 +315,21 @@
         <div class="topbar-actions">
             <button
                 type="button"
+                class="tui-btn"
+                class:accent={dirtyCount > 0 && hasAnyRemote}
+                onclick={(): void => {
+                    showSyncModal = true;
+                }}
+            >
+                <span>
+                    {dirtyCount > 0 && hasAnyRemote
+                        ? `Sync (${dirtyCount}*)`
+                        : "Sync"}
+                </span>
+                <kbd class="kbd">S</kbd>
+            </button>
+            <button
+                type="button"
                 class="tui-btn accent"
                 onclick={(): void => {
                     showAddModal = true;
@@ -225,6 +350,34 @@
             </button>
         </div>
     </header>
+
+    {#if $librarySummaries.length > 1}
+        <nav
+            class="library-bar"
+            aria-label="Libraries"
+        >
+            <button
+                type="button"
+                class="lib-tab"
+                class:active={activeLibraryScope === null}
+                onclick={(): void => setLibraryScope(O.none)}
+            >
+                All ({$books.length})
+            </button>
+            {#each $librarySummaries as lib (lib.id)}
+                <button
+                    type="button"
+                    class="lib-tab"
+                    class:active={activeLibraryScope === lib.id}
+                    onclick={(): void => setLibraryScope(O.some(lib.id))}
+                >
+                    {lib.name} ({lib.book_count}){$dirtyLibraries.has(lib.id)
+                        ? "*"
+                        : ""}
+                </button>
+            {/each}
+        </nav>
+    {/if}
 
     <FilterBar
         library={$books}
@@ -263,15 +416,23 @@
             </div>
         {:else}
             <ul class="book-list">
-                {#each $filteredBooks as book, i (book.id)}
+                {#each $filteredBooks as book, i (bookKey(book))}
                     <BookCard
                         {book}
+                        libraryBadge={$librarySummaries.length > 1
+                        && activeLibraryScope === null
+                            ? libraryNameFor(book.library_id)
+                            : null}
                         focused={i === focusedIndex}
                         onFocus={(): void => {
                             focusedIndex = i;
                         }}
                         onOpen={(): void => {
-                            $route = { page: "book", bookId: book.id };
+                            $route = {
+                                page: "book",
+                                libraryId: book.library_id,
+                                bookId: book.id,
+                            };
                         }}
                         onEdit={(): void => {
                             editingBook = book;
@@ -302,6 +463,12 @@
             <span><kbd class="kbd">e</kbd> edit</span>
             <span><kbd class="kbd">c</kbd> cite</span>
             <span><kbd class="kbd">r</kbd> read</span>
+            {#if $librarySummaries.length > 1}
+                <span>
+                    <kbd class="kbd">&#91;</kbd>/<kbd class="kbd">&#93;</kbd> library
+                </span>
+            {/if}
+            <span><kbd class="kbd">S</kbd> sync</span>
         </div>
         <span class="status-count">
             {$filteredBooks.length} / {$books.length} items
@@ -309,15 +476,32 @@
     </footer>
 </div>
 
+{#if showSyncModal}
+    <SyncModal
+        onClose={(): void => {
+            showSyncModal = false;
+        }}
+    />
+{/if}
+
 {#if showAddModal}
     <AddBookModal
         library={$books}
+        libraries={$librarySummaries}
+        defaultLibraryId={activeLibraryScope ?? "primary"}
         config={$config}
         onAdded={(created: Book): void => {
             $books = [
                 created,
-                ...$books.filter((b: Book): boolean => b.id !== created.id),
+                ...$books.filter(
+                    (b: Book): boolean =>
+                        !(
+                            b.id === created.id
+                            && b.library_id === created.library_id
+                        ),
+                ),
             ];
+            markLibraryDirty(created.library_id);
             showAddModal = false;
         }}
         onClose={(): void => {
@@ -333,8 +517,11 @@
         config={$config}
         onSaved={(updated: Book): void => {
             $books = $books.map((b: Book): Book =>
-                b.id === updated.id ? updated : b,
+                b.id === updated.id && b.library_id === updated.library_id
+                    ? updated
+                    : b,
             );
+            markLibraryDirty(updated.library_id);
             editingBook = null;
         }}
         onClose={(): void => {
@@ -447,6 +634,32 @@
         display: flex;
         gap: 0.5rem;
         align-items: center;
+    }
+    .library-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+        padding: 0.65rem 0;
+        border-bottom: 1px solid var(--border);
+    }
+    .lib-tab {
+        background: var(--bg-alt);
+        color: var(--fg-muted);
+        border: 1px solid var(--border);
+        border-radius: 3px;
+        padding: 0.24rem 0.6rem;
+        font-family: inherit;
+        font-size: 0.82rem;
+        cursor: pointer;
+    }
+    .lib-tab:hover {
+        color: var(--fg);
+        border-color: var(--border-strong, var(--border));
+    }
+    .lib-tab.active {
+        color: var(--accent);
+        border-color: var(--accent);
+        background: color-mix(in srgb, var(--accent) 10%, var(--bg-alt));
     }
     .error-banner {
         background: color-mix(in srgb, var(--danger) 14%, var(--bg-alt));

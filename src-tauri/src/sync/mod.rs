@@ -137,9 +137,16 @@ pub fn resolve_sync_target(
                     SyncError::NoRemoteConfigured(target_id.to_string())
                 })?;
 
+            let resolved_path: PathBuf =
+                crate::config::resolve_library_path(cfg, &lib_cfg.id).map_err(
+                    |_: String| -> SyncError {
+                        SyncError::UnknownLibrary(target_id.to_string())
+                    },
+                )?;
+
             Ok(ResolvedSyncTarget {
                 library_id: lib_cfg.id.clone(),
-                local_path: lib_cfg.local_path.clone(),
+                local_path: resolved_path,
                 remote,
             })
         },
@@ -171,9 +178,17 @@ pub fn inspect_sync_status(
                 .ok_or_else(|| -> SyncError {
                     SyncError::UnknownLibrary(target_id.to_string())
                 })?;
+
+            let resolved_path: PathBuf =
+                crate::config::resolve_library_path(cfg, &lib_cfg.id).map_err(
+                    |_: String| -> SyncError {
+                        SyncError::UnknownLibrary(target_id.to_string())
+                    },
+                )?;
+
             (
                 lib_cfg.id.clone(),
-                lib_cfg.local_path.clone(),
+                resolved_path,
                 lib_cfg.git_remote.clone(),
             )
         },

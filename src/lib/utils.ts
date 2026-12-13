@@ -5,11 +5,15 @@ import type {
     AcademicMetadata,
     Book,
     BookType,
+    Config,
     Contributor,
     FileType,
     FilterOptions,
+    LibraryMeta,
+    LoadedLibrary,
     PublicationKind,
     ReadStatus,
+    SecondaryLibraryConfig,
     UpdateBookPayload,
 } from "./types";
 
@@ -100,6 +104,14 @@ export const filterBooks: (
 ): readonly Book[] => {
     const predicateFiltered: readonly Book[] = books.filter(
         (b: Book): boolean => {
+            const matchLibrary: boolean = pipe(
+                f.library_id,
+                O.fold(
+                    (): boolean => true,
+                    (targetLibId: string): boolean =>
+                        b.library_id === targetLibId,
+                ),
+            );
             const matchAuthor: boolean = pipe(
                 f.author,
                 O.fold(
@@ -193,7 +205,8 @@ export const filterBooks: (
             );
 
             return (
-                matchAuthor
+                matchLibrary
+                && matchAuthor
                 && matchGenre
                 && matchLang
                 && matchType
@@ -329,7 +342,7 @@ export const suggestAuthors: (
         .slice(0, 3)
         .map(
             (x: {
-                readonly name: string;
+                readonly name:          string;
                 readonly weightedScore: number;
             }): string => x.name,
         );
@@ -492,4 +505,58 @@ export const emptyUpdateBookPayload: UpdateBookPayload = {
     cover_source_path: O.none,
     read:              O.none,
     progress:          O.none,
+};
+
+export const bookKey: (book: Book) => string = (book: Book): string =>
+    `${book.library_id}:${book.id}`;
+
+export const flattenLoadedLibraries: (
+    loaded: readonly LoadedLibrary[],
+) => readonly Book[] = (loaded: readonly LoadedLibrary[]): readonly Book[] =>
+    loaded.flatMap((lib: LoadedLibrary): readonly Book[] => lib.books);
+
+export const extractLibraryMetas: (
+    loaded: readonly LoadedLibrary[],
+    cfg: Config,
+) => readonly LibraryMeta[] = (
+    loaded: readonly LoadedLibrary[],
+    cfg: Config,
+): readonly LibraryMeta[] =>
+    loaded.map((lib: LoadedLibrary): LibraryMeta => {
+        const hasRemote: boolean = lib.is_primary
+            ? cfg.git_remote !== null
+            : cfg.libraries.some(
+                  (sec: SecondaryLibraryConfig): boolean =>
+                      sec.id === lib.id && sec.git_remote !== null,
+              );
+        return {
+            id:         lib.id,
+            name:       lib.name,
+            local_path: lib.local_path,
+            is_primary: lib.is_primary,
+            has_remote: hasRemote,
+        };
+    });
+
+export const slugifyLibraryId: (raw: string) => string = (
+    raw: string,
+): string =>
+    raw
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+
+export const formatBytes: (bytes: number) => string = (
+    bytes: number,
+): string => {
+    if (bytes < 1024) {
+        return `${bytes} B`;
+    }
+    const kib: number = bytes / 1024;
+    if (kib < 1024) {
+        return `${kib.toFixed(1)} KiB`;
+    }
+    const mib: number = kib / 1024;
+    return `${mib.toFixed(2)} MiB`;
 };

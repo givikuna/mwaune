@@ -32,7 +32,7 @@
         copiedTarget = null;
         citeError = null;
         const res: E.Either<AppError, GeneratedCitation> =
-            await generateCitation(book.id, fmt)();
+            await generateCitation(book.library_id, book.id, fmt)();
         if (E.isRight(res)) {
             citation = res.right;
         } else {

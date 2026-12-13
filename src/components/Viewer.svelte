@@ -1,11 +1,11 @@
 <script lang="ts">
     import { onDestroy, onMount, tick, untrack } from "svelte";
-    import * as pdfjsLib from "pdfjs-dist";
     import type {
         PDFDocumentLoadingTask,
         PDFDocumentProxy,
         PDFPageProxy,
     } from "pdfjs-dist";
+    import { loadPdfJs, type PdfJsModule } from "../lib/pdfjs";
     import * as E from "fp-ts/Either";
     import * as O from "fp-ts/Option";
     import {
@@ -25,6 +25,7 @@
         notesForPage,
     } from "../lib/highlights";
     import { extractCalmPage } from "../lib/pdfCalm";
+    import { markLibraryDirty } from "../lib/stores";
     import NoteList from "./NoteList.svelte";
     import NotePopover, { type PopoverMode } from "./NotePopover.svelte";
     import type {
@@ -38,11 +39,6 @@
         PdfDarkMode,
         Progress,
     } from "../lib/types";
-
-    pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-        "pdfjs-dist/build/pdf.worker.min.mjs",
-        import.meta.url,
-    ).toString();
 
     const MIN_SCALE: number = 0.7;
     const MAX_SCALE: number = 2.6;
@@ -79,6 +75,7 @@
 
     const isPdf: boolean = $derived(book.file_type === "pdf");
 
+    let pdfjsLib: PdfJsModule | null = null;
     let loadingTask: PDFDocumentLoadingTask | null = null;
     let pdfDoc: PDFDocumentProxy | null = $state<PDFDocumentProxy | null>(null);
     let defaultPageSize: PageSize = $state({ width: 820, height: 1060 });
@@ -139,9 +136,13 @@
             if (currentPage === lastSavedPage || totalPages === 0) {
                 return;
             }
+            const totalUnits: O.Option<number> =
+                totalPages > 0 ? O.some(totalPages) : O.none;
             const res: E.Either<AppError, Progress> = await updateProgress(
+                book.library_id,
                 book.id,
                 currentPage,
+                totalUnits,
             )();
             if (E.isRight(res)) {
                 lastSavedPage = currentPage;
@@ -150,8 +151,11 @@
         };
 
     const handleBack: () => Promise<void> = async (): Promise<void> => {
-        await persistProgressIfDirty();
-        onBack();
+        try {
+            await persistProgressIfDirty();
+        } finally {
+            onBack();
+        }
     };
 
     const changeDarkMode: (next: PdfDarkMode) => Promise<void> = async (
@@ -159,6 +163,7 @@
     ): Promise<void> => {
         darkMode = next;
         const res: E.Either<AppError, void> = await setPdfDarkMode(
+            book.library_id,
             book.id,
             next,
         )();
@@ -246,11 +251,18 @@
                 if (gen !== renderGeneration) {
                     return;
                 }
-                const textLayer: pdfjsLib.TextLayer = new pdfjsLib.TextLayer({
-                    textContentSource: textContent,
-                    container:         textLayerEl,
-                    viewport,
-                });
+
+                const lib: PdfJsModule = pdfjsLib ?? (await loadPdfJs());
+
+                pdfjsLib = lib;
+
+                const textLayer: InstanceType<PdfJsModule["TextLayer"]> =
+                    new lib.TextLayer({
+                        textContentSource: textContent,
+                        container:         textLayerEl,
+                        viewport,
+                    });
+
                 await textLayer.render();
             }
 
@@ -266,9 +278,11 @@
         centerPage: number,
     ): void => {
         const doc: PDFDocumentProxy | null = pdfDoc;
+
         if (!doc) {
             return;
         }
+
         const gen: number = renderGeneration;
         const lo: number = Math.max(1, centerPage - PAGE_BUFFER);
         const hi: number = Math.min(doc.numPages, centerPage + PAGE_BUFFER);
@@ -470,18 +484,20 @@
     }): Promise<void> => {
         defaultColor = params.color;
         const res: E.Either<AppError, Note> = await addNote({
-            bookId: book.id,
-            page:   params.page,
-            quote:  params.quote,
-            text:   params.text,
-            color:  params.color,
-            rects:  params.rects,
+            libraryId: book.library_id,
+            bookId:    book.id,
+            page:      params.page,
+            quote:     params.quote,
+            text:      params.text,
+            color:     params.color,
+            rects:     params.rects,
         })();
 
         if (E.isRight(res)) {
             notes = [...notes, res.right];
             popover = null;
             pendingSelection = null;
+            markLibraryDirty(book.library_id);
         } else {
             viewerError = res.left.message;
         }
@@ -491,6 +507,7 @@
         noteId: string,
     ): Promise<void> => {
         const res: E.Either<AppError, void> = await deleteNote(
+            book.library_id,
             book.id,
             noteId,
         )();
@@ -499,6 +516,7 @@
             if (popover?.kind === "view" && popover.note.id === noteId) {
                 popover = null;
             }
+            markLibraryDirty(book.library_id);
         } else {
             viewerError = res.left.message;
         }
@@ -635,6 +653,7 @@
 
     onMount(async (): Promise<void> => {
         const notesResult: E.Either<AppError, readonly Note[]> = await getNotes(
+            book.library_id,
             book.id,
         )();
         if (E.isRight(notesResult)) {
@@ -643,16 +662,20 @@
 
         if (isPdf) {
             const bytesResult: E.Either<AppError, ArrayBuffer> =
-                await readBookBytes(book.id)();
+                await readBookBytes(book.library_id, book.id)();
             if (E.isLeft(bytesResult)) {
                 viewerError = bytesResult.left.message;
                 isLoadingBook = false;
                 return;
             }
 
-            loadingTask = pdfjsLib.getDocument({
+            const lib: PdfJsModule = await loadPdfJs();
+            pdfjsLib = lib;
+
+            loadingTask = lib.getDocument({
                 data: new Uint8Array(bytesResult.right),
             });
+
             const doc: PDFDocumentProxy = await loadingTask.promise;
             const firstPage: PDFPageProxy = await doc.getPage(1);
             const vp: ReturnType<PDFPageProxy["getViewport"]> =
@@ -673,7 +696,8 @@
             }
         } else {
             const chaptersResult: E.Either<AppError, readonly BookChapter[]> =
-                await getBookChapters(book.id)();
+                await getBookChapters(book.library_id, book.id)();
+
             if (E.isLeft(chaptersResult)) {
                 viewerError = chaptersResult.left.message;
                 isLoadingBook = false;
@@ -1011,10 +1035,12 @@
                                             class="hl-rect"
                                             class:active-hl={activeNoteId
                                                 === note.id}
-                                            style="left: {r.x * 100}%; top: {r.y
-                                                * 100}%; width: {r.width
-                                                * 100}%; height: {r.height
-                                                * 100}%; background: {style.fill}; border-bottom-color: {style.border};"
+                                            style:left="{r.x * 100}%"
+                                            style:top="{r.y * 100}%"
+                                            style:width="{r.width * 100}%"
+                                            style:height="{r.height * 100}%"
+                                            style:background={style.fill}
+                                            style:border-bottom-color={style.border}
                                         ></span>
                                     {/each}
                                 {/each}
@@ -1023,10 +1049,10 @@
                                     {#each popover.rects as r, ri (ri)}
                                         <span
                                             class="hl-rect preview-hl"
-                                            style="left: {r.x * 100}%; top: {r.y
-                                                * 100}%; width: {r.width
-                                                * 100}%; height: {r.height
-                                                * 100}%;"
+                                            style:left="{r.x * 100}%"
+                                            style:top="{r.y * 100}%"
+                                            style:width="{r.width * 100}%"
+                                            style:height="{r.height * 100}%"
                                         ></span>
                                     {/each}
                                 {/if}

@@ -2,17 +2,21 @@
     import * as O from "fp-ts/Option";
     import { pipe } from "fp-ts/function";
     import Viewer from "../components/Viewer.svelte";
-    import { books, config, route } from "../lib/stores";
+
+    import { books, config, markLibraryDirty, route } from "../lib/stores";
     import type { Book, Config, PdfDarkMode, Progress } from "../lib/types";
 
     interface Props {
-        readonly bookId: string;
+        readonly libraryId: string;
+        readonly bookId:    string;
     }
 
-    let { bookId }: Props = $props();
+    let { libraryId, bookId }: Props = $props();
 
     const book: Book | undefined = $derived(
-        $books.find((b: Book): boolean => b.id === bookId),
+        $books.find(
+            (b: Book): boolean => b.id === bookId && b.library_id === libraryId,
+        ),
     );
     const calmModeDefault: boolean = $derived(
         pipe(
@@ -32,7 +36,7 @@
         progress: Progress,
     ): void => {
         $books = $books.map((b: Book): Book =>
-            b.id === bookId
+            b.id === bookId && b.library_id === libraryId
                 ? {
                       ...b,
                       progress,
@@ -40,14 +44,18 @@
                   }
                 : b,
         );
+        markLibraryDirty(libraryId);
     };
 
     const handleDarkModeChanged: (mode: PdfDarkMode) => void = (
         mode: PdfDarkMode,
     ): void => {
         $books = $books.map((b: Book): Book =>
-            b.id === bookId ? { ...b, pdf_dark_mode: mode } : b,
+            b.id === bookId && b.library_id === libraryId
+                ? { ...b, pdf_dark_mode: mode }
+                : b,
         );
+        markLibraryDirty(libraryId);
     };
 </script>
 

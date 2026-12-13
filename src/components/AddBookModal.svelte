@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { untrack } from "svelte";
     import { open } from "@tauri-apps/plugin-dialog";
     import type {
         PDFDocumentLoadingTask,
@@ -14,6 +15,7 @@
         readBookBytes,
         saveBookCover,
     } from "../lib/api";
+    import { loadPdfJs, type PdfJsModule } from "../lib/pdfjs";
     import {
         buildAcademicMeta,
         collectGenres,
@@ -31,17 +33,38 @@
         type Contributor,
         type ContributorRole,
         type ExtractedMetadata,
+        type LibrarySummary,
         type PublicationKind,
     } from "../lib/types";
 
     interface Props {
-        readonly library: readonly Book[];
-        readonly config:  O.Option<Config>;
-        readonly onAdded: (book: Book) => void;
-        readonly onClose: () => void;
+        readonly library:          readonly Book[];
+        readonly libraries:        readonly LibrarySummary[];
+        readonly defaultLibraryId: string;
+        readonly config:           O.Option<Config>;
+        readonly onAdded:          (book: Book) => void;
+        readonly onClose:          () => void;
     }
 
-    let { library, config, onAdded, onClose }: Props = $props();
+    let {
+        library,
+        libraries,
+        defaultLibraryId,
+        config,
+        onAdded,
+        onClose,
+    }: Props = $props();
+
+    let targetLibraryId: string = $state<string>(
+        untrack((): string => defaultLibraryId),
+    );
+
+    const libraryOptions: readonly SelectOption[] = $derived(
+        libraries.map((lib: LibrarySummary): SelectOption => ({
+            value: lib.id,
+            label: lib.is_primary ? `${lib.name} (primary)` : lib.name,
+        })),
+    );
 
     const customGenres: readonly string[] = $derived(
         O.isSome(config) ? config.value.custom_genres : [],
@@ -240,24 +263,22 @@
     };
 
     const generateFirstPageCover: (
+        libraryId: string,
         bookId: string,
     ) => Promise<O.Option<string>> = async (
+        libraryId: string,
         bookId: string,
     ): Promise<O.Option<string>> => {
-        const bytesRes: E.Either<AppError, ArrayBuffer> =
-            await readBookBytes(bookId)();
+        const bytesRes: E.Either<AppError, ArrayBuffer> = await readBookBytes(
+            libraryId,
+            bookId,
+        )();
 
         if (E.isLeft(bytesRes)) {
             return O.none;
         }
 
-        const pdfjsLib: typeof import("pdfjs-dist/legacy/build/pdf.mjs") =
-            await import("pdfjs-dist/legacy/build/pdf.mjs");
-
-        const workerMod: { readonly default: string } =
-            await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url");
-
-        pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
+        const pdfjsLib: PdfJsModule = await loadPdfJs();
 
         const loadingTask: PDFDocumentLoadingTask = pdfjsLib.getDocument({
             data: new Uint8Array(bytesRes.right),
@@ -290,6 +311,7 @@
             const jpgBuffer: ArrayBuffer = await blob.arrayBuffer();
             const jpgBytes: Uint8Array<ArrayBuffer> = new Uint8Array(jpgBuffer);
             const saved: E.Either<AppError, string> = await saveBookCover(
+                libraryId,
                 bookId,
                 jpgBytes,
             )();
@@ -350,7 +372,10 @@
         };
 
         isSubmitting = true;
-        const res: E.Either<AppError, Book> = await addBook(payload)();
+        const res: E.Either<AppError, Book> = await addBook(
+            targetLibraryId,
+            payload,
+        )();
 
         if (E.isLeft(res)) {
             isSubmitting = false;
@@ -361,6 +386,7 @@
         let created: Book = res.right;
         if (O.isNone(coverPath) && created.file_type === "pdf") {
             const coverFile: O.Option<string> = await generateFirstPageCover(
+                created.library_id,
                 created.id,
             );
             if (O.isSome(coverFile)) {
@@ -424,6 +450,20 @@
                 <span class="muted">scanning file...</span>
             {/if}
         </div>
+
+        {#if libraryOptions.length > 1}
+            <div class="field">
+                <span>Target Library</span>
+                <TuiSelect
+                    ariaLabel="Target library"
+                    value={targetLibraryId}
+                    options={libraryOptions}
+                    onChange={(next: string): void => {
+                        targetLibraryId = next;
+                    }}
+                />
+            </div>
+        {/if}
 
         <label class="field">
             <span>Title *</span>

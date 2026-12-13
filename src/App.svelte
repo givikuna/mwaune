@@ -24,6 +24,9 @@
     <SettingsPage />
 {:else}
     {#await import("./routes/BookPage.svelte") then mod}
-        <mod.default bookId={$route.bookId} />
+        <mod.default
+            libraryId={$route.libraryId}
+            bookId={$route.bookId}
+        />
     {/await}
 {/if}

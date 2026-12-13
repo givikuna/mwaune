@@ -1,4 +1,5 @@
 use crate::{
+    book::Book,
     commands::{unix_now, AppState},
     metadata::MetadataStore,
     sync::{
@@ -9,11 +10,23 @@ use crate::{
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::{HashMap, HashSet},
     fs::Metadata,
     path::{Path, PathBuf},
     sync::{MutexGuard, PoisonError},
 };
 use tauri::State;
+
+pub const PRIMARY_LIBRARY_ID: &str = "primary";
+
+#[derive(Debug, Serialize, Clone)]
+pub struct LoadedLibrary {
+    pub id: String,
+    pub name: String,
+    pub local_path: PathBuf,
+    pub is_primary: bool,
+    pub books: Vec<Book>,
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -182,6 +195,214 @@ pub fn save_config(cfg: &Config) -> Result<()> {
     Ok(())
 }
 
+pub fn normalize_library_id(library_id: Option<&str>) -> &str {
+    match library_id {
+        | Some(raw) => {
+            let trimmed: &str = raw.trim();
+            if trimmed.is_empty() {
+                PRIMARY_LIBRARY_ID
+            } else {
+                trimmed
+            }
+        },
+        | None => PRIMARY_LIBRARY_ID,
+    }
+}
+
+pub fn expand_library_path(
+    raw_path: &Path,
+    base_dir: &Path,
+    home_dir: Option<&Path>,
+) -> PathBuf {
+    let raw_str: &str = raw_path.to_str().unwrap_or("");
+    if raw_str == "~" {
+        if let Some(home) = home_dir {
+            return home.to_path_buf();
+        }
+    } else if let Some(rest) = raw_str.strip_prefix("~/") {
+        if let Some(home) = home_dir {
+            return home.join(rest);
+        }
+    }
+
+    if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else {
+        base_dir.join(raw_path)
+    }
+}
+
+pub fn resolve_library_path(
+    cfg: &Config,
+    library_id: &str,
+) -> Result<PathBuf, String> {
+    if library_id == PRIMARY_LIBRARY_ID {
+        return Ok(cfg.data_dir.clone());
+    }
+
+    let sec: &SecondaryLibraryConfig = cfg
+        .libraries
+        .iter()
+        .find(|l: &&SecondaryLibraryConfig| -> bool { l.id == library_id })
+        .ok_or_else(|| -> String {
+            format!("Unknown library id: '{library_id}'")
+        })?;
+
+    let home: Option<PathBuf> = dirs::home_dir();
+    Ok(expand_library_path(
+        &sec.local_path,
+        &cfg.data_dir,
+        home.as_deref(),
+    ))
+}
+
+pub fn validate_config(cfg: &Config) -> Result<(), String> {
+    if let Some(ref remote) = cfg.git_remote {
+        if remote.url.trim().is_empty() {
+            return Err("Primary Git remote URL cannot be empty".to_string());
+        }
+    }
+
+    let mut seen_ids: HashSet<&str> = HashSet::new();
+    for lib in &cfg.libraries {
+        let id: &str = lib.id.trim();
+        if id.is_empty() {
+            return Err("Secondary library id cannot be empty".to_string());
+        }
+        if id == PRIMARY_LIBRARY_ID {
+            return Err("Secondary library id cannot be 'primary'".to_string());
+        }
+        if !seen_ids.insert(id) {
+            return Err(format!("Duplicate secondary library id: '{id}'"));
+        }
+        if lib.name.trim().is_empty() {
+            return Err(format!("Library '{id}' name cannot be empty"));
+        }
+        if lib.local_path.as_os_str().is_empty() {
+            return Err(format!(
+                "Library '{id}' local_path cannot be empty"
+            ));
+        }
+        if let Some(ref remote) = lib.git_remote {
+            if remote.url.trim().is_empty() {
+                return Err(format!(
+                    "Library '{id}' Git remote URL cannot be empty"
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+pub fn load_all_stores(cfg: &Config) -> HashMap<String, MetadataStore> {
+    let mut stores: HashMap<String, MetadataStore> = HashMap::new();
+    let home: Option<PathBuf> = dirs::home_dir();
+
+    let primary_store: MetadataStore =
+        MetadataStore::load(&cfg.data_dir).unwrap_or_default();
+    let _: Option<MetadataStore> =
+        stores.insert(PRIMARY_LIBRARY_ID.to_string(), primary_store);
+
+    for lib in &cfg.libraries {
+        let resolved: PathBuf = expand_library_path(
+            &lib.local_path,
+            &cfg.data_dir,
+            home.as_deref(),
+        );
+        let store: MetadataStore =
+            MetadataStore::load(&resolved).unwrap_or_default();
+        let _: Option<MetadataStore> = stores.insert(lib.id.clone(), store);
+    }
+
+    stores
+}
+
+pub fn build_loaded_libraries(
+    cfg: &Config,
+    stores: &HashMap<String, MetadataStore>,
+) -> Vec<LoadedLibrary> {
+    let home: Option<PathBuf> = dirs::home_dir();
+    let mut out: Vec<LoadedLibrary> =
+        Vec::with_capacity(1 + cfg.libraries.len());
+
+    let primary_name: String = cfg
+        .data_dir
+        .file_name()
+        .and_then(|n: &std::ffi::OsStr| -> Option<&str> { n.to_str() })
+        .filter(|s: &&str| -> bool { !s.is_empty() && *s != ".mwaune" })
+        .map(String::from)
+        .unwrap_or_else(|| -> String { "Primary".to_string() });
+
+    let primary_books: Vec<Book> = stores
+        .get(PRIMARY_LIBRARY_ID)
+        .map(|s: &MetadataStore| -> Vec<Book> { s.books.clone() })
+        .unwrap_or_default();
+
+    out.push(LoadedLibrary {
+        id: PRIMARY_LIBRARY_ID.to_string(),
+        name: primary_name,
+        local_path: cfg.data_dir.clone(),
+        is_primary: true,
+        books: primary_books,
+    });
+
+    for lib in &cfg.libraries {
+        let resolved: PathBuf = expand_library_path(
+            &lib.local_path,
+            &cfg.data_dir,
+            home.as_deref(),
+        );
+        let books: Vec<Book> = stores
+            .get(&lib.id)
+            .map(|s: &MetadataStore| -> Vec<Book> { s.books.clone() })
+            .unwrap_or_default();
+
+        out.push(LoadedLibrary {
+            id: lib.id.clone(),
+            name: lib.name.clone(),
+            local_path: resolved,
+            is_primary: false,
+            books,
+        });
+    }
+
+    out
+}
+
+#[tauri::command]
+pub async fn get_all_sync_statuses(
+    state: State<'_, AppState>,
+) -> Result<Vec<SyncTargetStatus>, String> {
+    let cfg: Config = state
+        .config
+        .lock()
+        .map_err(
+            |_: PoisonError<MutexGuard<'_, Config>>| -> String {
+                "Config lock poisoned".to_string()
+            },
+        )?
+        .clone();
+
+    tokio::task::spawn_blocking(
+        move || -> Result<Vec<SyncTargetStatus>, SyncError> {
+            let mut results: Vec<SyncTargetStatus> =
+                Vec::with_capacity(1 + cfg.libraries.len());
+            results.push(sync::inspect_sync_status(&cfg, None)?);
+            for lib in &cfg.libraries {
+                results.push(sync::inspect_sync_status(
+                    &cfg,
+                    Some(lib.id.as_str()),
+                )?);
+            }
+            Ok(results)
+        },
+    )
+    .await
+    .map_err(|e: tokio::task::JoinError| -> String { e.to_string() })?
+    .map_err(|e: SyncError| -> String { e.to_string() })
+}
+
 #[tauri::command]
 pub async fn get_sync_status(
     state: State<'_, AppState>,
@@ -253,7 +474,6 @@ pub async fn pull_library_sync(
     let target: ResolvedSyncTarget =
         sync::resolve_sync_target(&cfg, library_id.as_deref())
             .map_err(|e: SyncError| -> String { e.to_string() })?;
-    let active_data_dir: PathBuf = cfg.data_dir.clone();
 
     let pull_result: PullResult = tokio::task::spawn_blocking(
         move || -> Result<PullResult, SyncError> {
@@ -264,16 +484,19 @@ pub async fn pull_library_sync(
     .map_err(|e: tokio::task::JoinError| -> String { e.to_string() })?
     .map_err(|e: SyncError| -> String { e.to_string() })?;
 
-    // Refresh in-memory metadata if the currently open library was updated
-    if pull_result.local_path == active_data_dir {
-        let reloaded: MetadataStore = MetadataStore::load(&active_data_dir)
-            .map_err(|e: anyhow::Error| -> String { e.to_string() })?;
-        *state.metadata.lock().map_err(
-            |_: PoisonError<MutexGuard<'_, MetadataStore>>| -> String {
-                "Metadata lock poisoned".to_string()
+    let reloaded: MetadataStore = MetadataStore::load(&pull_result.local_path)
+        .map_err(|e: anyhow::Error| -> String { e.to_string() })?;
+
+    let mut stores: MutexGuard<'_, HashMap<String, MetadataStore>> = state
+        .libraries
+        .lock()
+        .map_err(
+            |_: PoisonError<MutexGuard<'_, HashMap<String, MetadataStore>>>| -> String {
+                "Libraries lock poisoned".to_string()
             },
-        )? = reloaded;
-    }
+        )?;
+    let _: Option<MetadataStore> =
+        stores.insert(pull_result.library_id.clone(), reloaded);
 
     Ok(pull_result)
 }

@@ -1,6 +1,5 @@
-import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
-
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
+import { loadPdfJs, type PdfJsModule } from "./pdfjs";
 import type { CalmBlock, CalmPageContent } from "./types";
 
 export interface PositionedRun {
@@ -281,6 +280,7 @@ const extractPageImages: (
 ) => Promise<readonly string[]> = async (
     page: PDFPageProxy,
 ): Promise<readonly string[]> => {
+    const pdfjsLib: PdfJsModule = await loadPdfJs();
     const opList: {
         readonly fnArray:   readonly number[];
         readonly argsArray: readonly unknown[];

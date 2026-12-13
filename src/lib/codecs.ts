@@ -8,13 +8,17 @@ import type {
     Contributor,
     ExtractedMetadata,
     FileType,
+    GitProvider,
     HighlightColor,
     HighlightRect,
     LibraryStatus,
+    LoadedLibrary,
     Note,
     PdfDarkMode,
     Progress,
     PublicationKind,
+    PushResult,
+    SyncTargetStatus,
     UpdateBookPayload,
 } from "./types";
 
@@ -71,10 +75,18 @@ export interface RawNote {
     readonly updated_at: number;
 }
 
+export interface RawLoadedLibrary {
+    readonly id:         string;
+    readonly name:       string;
+    readonly local_path: string;
+    readonly is_primary: boolean;
+    readonly books:      readonly RawBook[];
+}
+
 export interface RawLibraryStatus {
     readonly config:             Config;
     readonly nix_managed_config: boolean;
-    readonly books:              readonly RawBook[];
+    readonly libraries:          readonly RawLoadedLibrary[];
 }
 
 export interface RawExtractedMetadata {
@@ -83,6 +95,27 @@ export interface RawExtractedMetadata {
     readonly year:      number | null;
     readonly pages:     number | null;
     readonly file_type: FileType;
+}
+
+export interface RawSyncTargetStatus {
+    readonly library_id:    string;
+    readonly local_path:    string;
+    readonly provider:      GitProvider | null;
+    readonly remote_url:    string | null;
+    readonly encrypted:     boolean;
+    readonly has_secret:    boolean;
+    readonly secret_source: string;
+}
+
+export interface RawPushResult {
+    readonly library_id:     string;
+    readonly branch:         string;
+    readonly default_branch: string;
+    readonly commit_sha:     string;
+    readonly pr_url:         string | null;
+    readonly total_bytes:    number;
+    readonly chunk_count:    number;
+    readonly encrypted:      boolean;
 }
 
 const decodeAcademic: (raw: RawAcademicMetadata) => AcademicMetadata = (
@@ -135,7 +168,11 @@ const encodeAcademic: (meta: AcademicMetadata) => RawAcademicMetadata = (
     accessed_date: O.toNullable(meta.accessed_date),
 });
 
-export const decodeBook = (raw: RawBook): Book => ({
+export const decodeBook: (raw: RawBook, libraryId: string) => Book = (
+    raw: RawBook,
+    libraryId: string,
+): Book => ({
+    library_id:    libraryId,
     id:            raw.id,
     title:         raw.title,
     authors:       raw.authors,
@@ -156,7 +193,7 @@ export const decodeBook = (raw: RawBook): Book => ({
         : O.none,
 });
 
-export const decodeNote = (raw: RawNote): Note => ({
+export const decodeNote: (raw: RawNote) => Note = (raw: RawNote): Note => ({
     id:         raw.id,
     page:       raw.page,
     quote:      O.fromNullable(raw.quote),
@@ -167,10 +204,22 @@ export const decodeNote = (raw: RawNote): Note => ({
     updated_at: raw.updated_at,
 });
 
-export const decodeLibraryStatus = (raw: RawLibraryStatus): LibraryStatus => ({
+export const decodeLoadedLibrary: (raw: RawLoadedLibrary) => LoadedLibrary = (
+    raw: RawLoadedLibrary,
+): LoadedLibrary => ({
+    id:         raw.id,
+    name:       raw.name,
+    local_path: raw.local_path,
+    is_primary: raw.is_primary,
+    books:      raw.books.map((b: RawBook): Book => decodeBook(b, raw.id)),
+});
+
+export const decodeLibraryStatus: (raw: RawLibraryStatus) => LibraryStatus = (
+    raw: RawLibraryStatus,
+): LibraryStatus => ({
     config:             raw.config,
     nix_managed_config: raw.nix_managed_config,
-    books:              raw.books.map(decodeBook),
+    libraries:          raw.libraries.map(decodeLoadedLibrary),
 });
 
 export const decodeExtractedMetadata = (
@@ -231,4 +280,29 @@ export const encodeUpdateBookPayload: (
         payload.cover_source_path,
         (p: string): string => p,
     ),
+});
+
+export const decodeSyncTargetStatus: (
+    raw: RawSyncTargetStatus,
+) => SyncTargetStatus = (raw: RawSyncTargetStatus): SyncTargetStatus => ({
+    library_id:    raw.library_id,
+    local_path:    raw.local_path,
+    provider:      O.fromNullable(raw.provider),
+    remote_url:    O.fromNullable(raw.remote_url),
+    encrypted:     raw.encrypted,
+    has_secret:    raw.has_secret,
+    secret_source: raw.secret_source,
+});
+
+export const decodePushResult: (raw: RawPushResult) => PushResult = (
+    raw: RawPushResult,
+): PushResult => ({
+    library_id:     raw.library_id,
+    branch:         raw.branch,
+    default_branch: raw.default_branch,
+    commit_sha:     raw.commit_sha,
+    pr_url:         O.fromNullable(raw.pr_url),
+    total_bytes:    raw.total_bytes,
+    chunk_count:    raw.chunk_count,
+    encrypted:      raw.encrypted,
 });

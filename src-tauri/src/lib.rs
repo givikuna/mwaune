@@ -11,6 +11,7 @@ pub mod sync;
 pub mod types;
 
 use commands::AppState;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::Builder;
@@ -20,16 +21,18 @@ use crate::{config::Config, metadata::MetadataStore};
 pub fn run() {
     let startup_dir: PathBuf = config::resolve_startup_data_dir();
     let cfg: Config =
-        config::load_config(&startup_dir).unwrap_or_else(|_| Config {
-            data_dir: startup_dir.clone(),
-            ..Config::default()
+        config::load_config(&startup_dir).unwrap_or_else(|_| -> Config {
+            Config {
+                data_dir: startup_dir.clone(),
+                ..Config::default()
+            }
         });
-    let metadata: MetadataStore =
-        MetadataStore::load(&cfg.data_dir).unwrap_or_default();
+    let libraries: HashMap<String, MetadataStore> =
+        config::load_all_stores(&cfg);
 
     let state: AppState = AppState {
         config: Mutex::new(cfg),
-        metadata: Mutex::new(metadata),
+        libraries: Mutex::new(libraries),
     };
 
     Builder::default()
@@ -55,6 +58,12 @@ pub fn run() {
             commands::delete_note,
             commands::generate_citation,
             commands::save_book_cover,
+            config::get_all_sync_statuses,
+            config::get_sync_status,
+            config::push_library_sync,
+            config::pull_library_sync,
+            config::set_sync_password,
+            config::clear_sync_password,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri app");
