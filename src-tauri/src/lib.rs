@@ -63,6 +63,7 @@ pub fn run() {
             commands::delete_note,
             commands::generate_citation,
             commands::save_book_cover,
+            commands::compact_library_sync,
             config::get_all_sync_statuses,
             config::get_sync_status,
             config::push_library_sync,

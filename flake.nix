@@ -25,6 +25,8 @@
           naersk' = pkgs.callPackage naersk { };
           mkScript = mk-script.lib.mkScript pkgs { };
 
+          mwauneVersion = pkgs.lib.strings.trim (builtins.readFile ./.version);
+
           gstPlugins = with pkgs.gst_all_1; [
             gstreamer
             gst-plugins-base
@@ -76,7 +78,7 @@
 
           frontend = pkgs.buildNpmPackage {
             pname = "mwaune-frontend";
-            version = "0.1.0";
+            version = mwauneVersion;
             src = ./.;
             nodejs = pkgs.nodejs_latest;
 
@@ -97,9 +99,43 @@
             '';
           };
 
+          mwauneCli = pkgs.stdenv.mkDerivation {
+            pname = "mwaune-cli";
+            version = mwauneVersion;
+            src = ./cli;
+
+            nativeBuildInputs = with pkgs; [
+              babashka
+              clj-kondo
+            ];
+
+            doCheck = true;
+
+            checkPhase = ''
+              runHook preCheck
+              export HOME="$TMPDIR"
+              clj-kondo --cache false --lint src test
+              bb test
+              runHook postCheck
+            '';
+
+            buildPhase = ''
+              runHook preBuild
+              export HOME="$TMPDIR"
+              bb uberscript mwaune-cli.clj -m mwaune.cli
+              runHook postBuild
+            '';
+
+            installPhase = ''
+              runHook preInstall
+              install -Dm644 mwaune-cli.clj $out/share/mwaune/mwaune-cli.clj
+              runHook postInstall
+            '';
+          };
+
           mwaunePkg = naersk'.buildPackage {
             pname = "mwaune";
-            version = "0.1.0";
+            version = mwauneVersion;
             src = ./.;
 
             cargoBuildOptions =
@@ -153,8 +189,11 @@
                   $out/share/icons/hicolor/256x256/apps/mwaune.png
               fi
 
-              wrapProgram $out/bin/mwaune \
-                --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.git pkgs.openssh ]}" \
+              mkdir -p $out/libexec
+              mv "$out/bin/mwaune" "$out/libexec/mwaune-gui"
+
+              wrapProgram $out/libexec/mwaune-gui \
+                --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.git ]}" \
                 --prefix XDG_DATA_DIRS : "${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}" \
                 --prefix GIO_EXTRA_MODULES : "${pkgs.glib-networking}/lib/gio/modules" \
                 --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : "${pkgs.lib.makeSearchPath "lib/gstreamer-1.0" gstPlugins}" \
@@ -162,6 +201,11 @@
                 --set-default GTK_USE_PORTAL "1" \
                 --set-default WEBKIT_DISABLE_DMABUF_RENDERER "1" \
                 --set-default WEBKIT_DISABLE_COMPOSITING_MODE "1"
+
+              makeWrapper ${pkgs.babashka}/bin/bb$out/bin/mwaune \
+                --add-flags "${mwauneCli}/share/mwaune/mwaune-cli.clj" \
+                --set MWAUNE_GUI_BIN "$out/libexec/mwaune-gui" \
+                --set MWAUNE_VERSION "${mwauneVersion}"
             '';
 
             TAURI_SKIP_BUILD = "1";
@@ -181,6 +225,7 @@
             default = mwaunePkg;
             mwaune = mwaunePkg;
             inherit frontend;
+            cli = mwauneCli;
           };
 
           apps.default = {
@@ -204,12 +249,20 @@
                 prettier
                 javascript-typescript-langserver
 
-                # nix / shell
+                # clojure (cli)
+                babashka
+                clojure
+                clojure-lsp
+                clj-kondo
+                cljfmt
+
+                # nix / shell / scripting
                 nixfmt
                 nixd
                 nushell
+                ruby
 
-                # gtk / portal runtimenix run nixpkgs#prefetch-npm-deps -- package-lock.json
+                # gtk / portal runtime
                 gsettings-desktop-schemas
                 glib-networking
               ])
@@ -218,6 +271,7 @@
               ++ [
                 (mkScript "mwaune-dev" "scripts/dev.nu")
                 (mkScript "mwaune-check" "scripts/check.nu")
+                (mkScript "mwaune-cli-test" "scripts/cli-test.rb")
                 (mkScript "mwaune-package-lock-hash" "scripts/package-lock-hash.sh")
               ];
 

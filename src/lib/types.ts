@@ -1,7 +1,5 @@
 import type { Option } from "fp-ts/Option";
 
-// ---------- themes & enums ----------
-
 export const ALL_THEMES = [
     "gruvbox",
     "adwaita",
@@ -73,8 +71,6 @@ export interface GeneratedCitation {
     readonly warnings:      readonly string[];
 }
 
-// ---------- routing ----------
-
 export type Route =
     | { readonly page: "main" }
     | { readonly page: "settings" }
@@ -83,8 +79,6 @@ export type Route =
           readonly libraryId: string;
           readonly bookId:    string;
       };
-
-// ---------- domain models ----------
 
 export interface Progress {
     readonly page:       number;
@@ -252,6 +246,13 @@ export interface PullResult {
     readonly encrypted:   boolean;
 }
 
+export interface CompactResult {
+    readonly library_id:     string;
+    readonly default_branch: string;
+    readonly previous_sha:   string;
+    readonly commit_sha:     string;
+}
+
 export interface ExtractedMetadata {
     readonly title:     Option<string>;
     readonly authors:   readonly string[];
@@ -283,8 +284,6 @@ export interface CalmPageContent {
     readonly images: readonly string[];
 }
 
-// ---------- filters ----------
-
 export interface FilterOptions {
     readonly library_id:  Option<string>;
     readonly query:       Option<string>;
@@ -297,8 +296,6 @@ export interface FilterOptions {
     readonly year_range:  Option<readonly [number, number]>;
     readonly page_range:  Option<readonly [number, number]>;
 }
-
-// ---------- api payloads ----------
 
 export interface AddBookPayload {
     readonly file_path:         string;
@@ -338,8 +335,6 @@ export interface AddNoteParams {
     readonly color:     HighlightColor;
     readonly rects:     readonly HighlightRect[];
 }
-
-// ---------- errors ----------
 
 export type AppError =
     | { readonly kind: "Network"; readonly message: string }

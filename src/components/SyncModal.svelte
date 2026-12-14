@@ -3,6 +3,7 @@
     import * as E from "fp-ts/Either";
     import * as O from "fp-ts/Option";
     import {
+        compactLibrarySync,
         getAllSyncStatuses,
         getLibraryStatus,
         pullLibrarySync,
@@ -18,6 +19,7 @@
     import { formatBytes } from "../lib/utils";
     import type {
         AppError,
+        CompactResult,
         LibraryStatus,
         LibrarySummary,
         PullResult,
@@ -36,14 +38,18 @@
     >([]);
     let isLoadingStatuses: boolean = $state<boolean>(true);
     let busyLibraryId: string | null = $state<string | null>(null);
-    let busyAction: "push" | "pull" | "secret" | null = $state<
-        "push" | "pull" | "secret" | null
+    let busyAction: "push" | "pull" | "secret" | "compact" | null = $state<
+        "push" | "pull" | "secret" | "compact" | null
     >(null);
+    let confirmingCompactLibId: string | null = $state<string | null>(null);
     let lastPushByLib: Readonly<Record<string, PushResult>> = $state<
         Readonly<Record<string, PushResult>>
     >({});
     let lastPullByLib: Readonly<Record<string, PullResult>> = $state<
         Readonly<Record<string, PullResult>>
+    >({});
+    let lastCompactByLib: Readonly<Record<string, CompactResult>> = $state<
+        Readonly<Record<string, CompactResult>>
     >({});
     let errorByLib: Readonly<Record<string, string>> = $state<
         Readonly<Record<string, string>>
@@ -91,6 +97,7 @@
         if (busyLibraryId !== null) {
             return;
         }
+        confirmingCompactLibId = null;
         busyLibraryId = libId;
         busyAction = "push";
         setLibError(libId, null);
@@ -117,6 +124,7 @@
         if (busyLibraryId !== null) {
             return;
         }
+        confirmingCompactLibId = null;
         busyLibraryId = libId;
         busyAction = "pull";
         setLibError(libId, null);
@@ -140,6 +148,32 @@
 
         busyLibraryId = null;
         busyAction = null;
+    };
+
+    const handleCompact: (libId: string) => Promise<void> = async (
+        libId: string,
+    ): Promise<void> => {
+        if (busyLibraryId !== null) {
+            return;
+        }
+        confirmingCompactLibId = null;
+        busyLibraryId = libId;
+        busyAction = "compact";
+        setLibError(libId, null);
+
+        const targetArg: O.Option<string> =
+            libId === "primary" ? O.none : O.some(libId);
+        const res: E.Either<AppError, CompactResult> =
+            await compactLibrarySync(targetArg)();
+
+        busyLibraryId = null;
+        busyAction = null;
+
+        if (E.isRight(res)) {
+            lastCompactByLib = { ...lastCompactByLib, [libId]: res.right };
+        } else {
+            setLibError(libId, res.left.message);
+        }
     };
 
     const handleQuickPassword: (
@@ -193,7 +227,11 @@
 <svelte:window
     onkeydown={(e: KeyboardEvent): void => {
         if (e.key === "Escape" && busyLibraryId === null) {
-            onClose();
+            if (confirmingCompactLibId !== null) {
+                confirmingCompactLibId = null;
+            } else {
+                onClose();
+            }
         }
     }}
 />
@@ -242,8 +280,11 @@
                     {@const summary = summaryById(st.library_id)}
                     {@const isDirty = $dirtyLibraries.has(st.library_id)}
                     {@const isBusy = busyLibraryId === st.library_id}
+                    {@const isConfirmingCompact =
+                        confirmingCompactLibId === st.library_id}
                     {@const pushOut = lastPushByLib[st.library_id]}
                     {@const pullOut = lastPullByLib[st.library_id]}
+                    {@const compactOut = lastCompactByLib[st.library_id]}
                     {@const libErr = errorByLib[st.library_id]}
                     <article class="sync-card">
                         <div class="card-top">
@@ -254,13 +295,29 @@
                                 <span class="badge">[{st.library_id}]</span>
                                 {#if isDirty}
                                     <span class="badge dirty">
-                                        * unsaved changes
+                                        · unsaved changes
                                     </span>
                                 {/if}
                             </div>
 
                             {#if O.isSome(st.remote_url)}
                                 <div class="card-actions">
+                                    <button
+                                        type="button"
+                                        class="tui-btn danger"
+                                        disabled={busyLibraryId !== null}
+                                        onclick={(): void => {
+                                            setLibError(st.library_id, null);
+                                            confirmingCompactLibId =
+                                                isConfirmingCompact
+                                                    ? null
+                                                    : st.library_id;
+                                        }}
+                                    >
+                                        {isBusy && busyAction === "compact"
+                                            ? "Compacting..."
+                                            : "Compact History"}
+                                    </button>
                                     <button
                                         type="button"
                                         class="tui-btn"
@@ -320,6 +377,42 @@
                                     </span>
                                 {/if}
                             </div>
+
+                            {#if isConfirmingCompact}
+                                <div class="confirm-box">
+                                    <p class="confirm-text">
+                                        Rewrite the remote default branch into a
+                                        single parentless snapshot commit using
+                                        <code>--force-with-lease</code>? Prior
+                                        commit history on that branch will be
+                                        dropped.
+                                    </p>
+                                    <div class="confirm-actions">
+                                        <button
+                                            type="button"
+                                            class="tui-btn"
+                                            disabled={busyLibraryId !== null}
+                                            onclick={(): void => {
+                                                confirmingCompactLibId = null;
+                                            }}
+                                        >
+                                            Cancel
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="tui-btn danger"
+                                            disabled={busyLibraryId !== null}
+                                            onclick={(): void => {
+                                                void handleCompact(
+                                                    st.library_id,
+                                                );
+                                            }}
+                                        >
+                                            Confirm Compact
+                                        </button>
+                                    </div>
+                                </div>
+                            {/if}
 
                             {#if st.encrypted && !st.has_secret && st.secret_source === "os-keyring"}
                                 <div class="secret-row">
@@ -416,6 +509,20 @@
                                 {formatBytes(pullOut.total_bytes)})
                             </div>
                         {/if}
+
+                        {#if compactOut}
+                            <div class="result-box">
+                                Compacted
+                                <strong>{compactOut.default_branch}</strong>
+                                (<code>
+                                    {compactOut.previous_sha.slice(0, 8)}
+                                </code>
+                                →
+                                <code>
+                                    {compactOut.commit_sha.slice(0, 8)}
+                                </code>)
+                            </div>
+                        {/if}
                     </article>
                 {/each}
             </div>
@@ -459,7 +566,8 @@
     .card-title,
     .meta-row,
     .secret-row,
-    .pr-row {
+    .pr-row,
+    .confirm-actions {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
@@ -521,6 +629,23 @@
     .grow-input {
         flex: 1;
         min-width: 12rem;
+    }
+    .confirm-box {
+        background: color-mix(in srgb, var(--danger) 10%, var(--bg));
+        border: 1px solid color-mix(in srgb, var(--danger) 50%, var(--border));
+        border-radius: 3px;
+        padding: 0.65rem 0.75rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.55rem;
+    }
+    .confirm-text {
+        margin: 0;
+        font-size: 0.82rem;
+        color: var(--fg);
+    }
+    .confirm-actions {
+        justify-content: flex-end;
     }
     .result-box {
         background: var(--bg);

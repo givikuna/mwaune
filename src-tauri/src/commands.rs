@@ -11,6 +11,7 @@ use crate::extract::{
 use crate::metadata::MetadataStore;
 use crate::notes::{self, HighlightColor, HighlightRect, Note, NoteFile};
 use crate::reader::{extract_book_chapters, BookChapter};
+use crate::sync::{self, CompactResult, ResolvedSyncTarget, SyncError};
 use crate::types::{AddBookPayload, UpdateBookPayload};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -836,4 +837,31 @@ pub async fn backfill_missing_pages(
     }
 
     Ok(config::build_loaded_libraries(&cfg, &stores))
+}
+
+#[tauri::command]
+pub async fn compact_library_sync(
+    state: State<'_, AppState>,
+    library_id: Option<String>,
+) -> Result<CompactResult, String> {
+    let cfg: Config = state
+        .config
+        .lock()
+        .map_err(
+            |_: PoisonError<MutexGuard<'_, Config>>| -> String {
+                "Config lock poisoned".to_string()
+            },
+        )?
+        .clone();
+
+    let target: ResolvedSyncTarget =
+        sync::resolve_sync_target(&cfg, library_id.as_deref())
+            .map_err(|e: SyncError| -> String { e.to_string() })?;
+
+    tokio::task::spawn_blocking(move || -> Result<CompactResult, SyncError> {
+        sync::compact_library_history(&target)
+    })
+    .await
+    .map_err(|e: tokio::task::JoinError| -> String { e.to_string() })?
+    .map_err(|e: SyncError| -> String { e.to_string() })
 }

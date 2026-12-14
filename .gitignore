@@ -1,5 +1,5 @@
 # editor
-# .vscode
+# .vscode/settings.json
 
 # direnv
 .direnv
@@ -14,3 +14,11 @@ target
 
 # packages
 node_modules
+
+# clj
+.lsp
+.calva
+.clj-kondo/.cache
+cli/.lsp
+cli/.calva
+cli/.clj-kondo/.cache

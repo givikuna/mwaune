@@ -1,0 +1,29 @@
+{:paths ["src"]
+ :tasks
+ {:requires ([babashka.tasks :as tasks]
+             [clojure.string :as str]
+             [clojure.test :as t])
+
+  test {:doc "Run Clojure CLI unit tests"
+        :extra-paths ["test"]
+        :task (do
+                (require 'mwaune.cli-test 'mwaune.library-test)
+                (let [{:keys [fail error]}
+                      (t/run-tests 'mwaune.cli-test 'mwaune.library-test)]
+                  (when (pos? (+ fail error))
+                    (System/exit 1))))}
+
+  lint {:doc "Lint Clojure CLI sources with clj-kondo"
+        :task (tasks/shell "clj-kondo" "--lint" "src" "test")}
+
+  fmt {:doc "Format Clojure CLI sources with cljfmt"
+       :task (tasks/shell "cljfmt" "fix" "src" "test")}
+
+  fmt-check {:doc "Check Clojure CLI formatting with cljfmt"
+             :task (tasks/shell "cljfmt" "check" "src" "test")}
+
+  dev {:doc "Run the CLI locally using ../.version"
+       :task (let [ver (str/trim (slurp "../.version"))
+                   gui-bin (or (System/getenv "MWAUNE_GUI_BIN") "")
+                   dispatch! (requiring-resolve 'mwaune.cli/dispatch!)]
+               (dispatch! (vec *command-line-args*) ver gui-bin))}}}

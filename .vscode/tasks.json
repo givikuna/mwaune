@@ -1,0 +1,78 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "CLI: Test (Babashka)",
+            "type": "shell",
+            "command": "bb test",
+            "options": {
+                "cwd": "${workspaceFolder}/cli"
+            },
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        },
+        {
+            "label": "CLI: Lint (clj-kondo)",
+            "type": "shell",
+            "command": "bb lint",
+            "options": {
+                "cwd": "${workspaceFolder}/cli"
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        },
+        {
+            "label": "CLI: Print Version",
+            "type": "shell",
+            "command": "bb dev --version",
+            "options": {
+                "cwd": "${workspaceFolder}/cli"
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        },
+        {
+            "label": "CLI: Start Babashka nREPL (port 1667)",
+            "type": "shell",
+            "command": "bb nrepl-server 1667",
+            "options": {
+                "cwd": "${workspaceFolder}/cli"
+            },
+            "isBackground": true,
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            }
+        },
+        {
+            "label": "mwaune: Check All",
+            "type": "shell",
+            "command": "mwaune-check",
+            "group": "build",
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        },
+        {
+            "label": "mwaune: Dev App",
+            "type": "shell",
+            "command": "mwaune-dev",
+            "isBackground": true,
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            }
+        }
+    ]
+}

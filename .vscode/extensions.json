@@ -1,0 +1,11 @@
+{
+    "recommendations": [
+        "betterthantomorrow.calva",
+        "rust-lang.rust-analyzer",
+        "svelte.svelte-vscode",
+        "dbaeumer.vscode-eslint",
+        "esbenp.prettier-vscode",
+        "jnoortheen.nix-ide",
+        "mkhl.direnv"
+    ]
+}

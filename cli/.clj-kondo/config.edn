@@ -1,0 +1,7 @@
+{:linters
+ {:type-mismatch {:level :error}
+  :unresolved-symbol {:level :error}
+  :unused-binding {:level :error}
+  :unused-namespace {:level :error}
+  :unused-private-var {:level :error}
+  :shadowed-var {:level :warning}}}

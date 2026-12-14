@@ -28,6 +28,7 @@ import type {
     Book,
     BookChapter,
     CitationFormat,
+    CompactResult,
     Config,
     ExtractedMetadata,
     GeneratedCitation,
@@ -96,7 +97,6 @@ export const previewMetadata: (
         callTauri<RawExtractedMetadata | null>("preview_metadata", {
             filePath,
         }),
-
         TE.map(
             (raw: RawExtractedMetadata | null): O.Option<ExtractedMetadata> =>
                 raw ? O.some(decodeExtractedMetadata(raw)) : O.none,
@@ -340,6 +340,15 @@ export const pullLibrarySync: (
     libraryId: O.Option<string> = O.none,
 ): TE.TaskEither<AppError, PullResult> =>
     callTauri<PullResult>("pull_library_sync", {
+        libraryId: O.toNullable(libraryId),
+    });
+
+export const compactLibrarySync: (
+    libraryId?: O.Option<string>,
+) => TE.TaskEither<AppError, CompactResult> = (
+    libraryId: O.Option<string> = O.none,
+): TE.TaskEither<AppError, CompactResult> =>
+    callTauri<CompactResult>("compact_library_sync", {
         libraryId: O.toNullable(libraryId),
     });
 

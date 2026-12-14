@@ -33,7 +33,7 @@
         },
         "flakey": {
             "includeOnly": {
-                "dirs": ["./scripts/", "./src-tauri/capabilities/"],
+                "dirs": ["./nix", "./scripts/", "./src-tauri/capabilities/"],
                 "files": [
                     "./.prettierrc",
                     "./package.json",
@@ -45,12 +45,14 @@
                     "./src/App.svelte",
                     "./gitignore",
                     "./eslint.config.js",
-                    "tsconfig.json",
+                    "./tsconfig.json",
                     "./vite.config.ts",
                     "./Architecture.md",
                     "./global.d.ts",
                     "./index.html",
-                    "./.envrc"
+                    "./.envrc",
+                    "./global.d.ts",
+                    "./Cargo.toml"
                 ]
             }
         }
