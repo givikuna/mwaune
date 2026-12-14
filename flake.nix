@@ -17,11 +17,14 @@
       mk-script,
     }:
     let
+      nixScripts = ./nix/scripts;
+
       perSystem = flake-utils.lib.eachDefaultSystem (
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
 
+          nu = "${pkgs.nushell}/bin/nu --no-config-file";
           naersk' = pkgs.callPackage naersk { };
           mkScript = mk-script.lib.mkScript pkgs { };
 
@@ -87,14 +90,13 @@
 
             buildPhase = ''
               runHook preBuild
-              npm run build
+              ${nu} ${nixScripts}/frontend.nu build
               runHook postBuild
             '';
 
             installPhase = ''
               runHook preInstall
-              mkdir -p $out
-              cp -r dist $out/dist
+              ${nu} ${nixScripts}/frontend.nu install
               runHook postInstall
             '';
           };
@@ -113,22 +115,19 @@
 
             checkPhase = ''
               runHook preCheck
-              export HOME="$TMPDIR"
-              clj-kondo --cache false --lint src test
-              bb test
+              ${nu} ${nixScripts}/cli.nu check
               runHook postCheck
             '';
 
             buildPhase = ''
               runHook preBuild
-              export HOME="$TMPDIR"
-              bb uberscript mwaune-cli.clj -m mwaune.cli
+              ${nu} ${nixScripts}/cli.nu build
               runHook postBuild
             '';
 
             installPhase = ''
               runHook preInstall
-              install -Dm644 mwaune-cli.clj $out/share/mwaune/mwaune-cli.clj
+              ${nu} ${nixScripts}/cli.nu install
               runHook postInstall
             '';
           };
@@ -150,7 +149,6 @@
 
             nativeBuildInputs = with pkgs; [
               pkg-config
-              makeWrapper
               gtk3
               webkitgtk_4_1
               libsoup_3
@@ -168,44 +166,22 @@
               ]);
 
             preBuild = ''
-              rm -rf dist
-              cp -r --no-preserve=mode ${frontend}/dist ./dist
+              ${nu} ${nixScripts}/mwaune.nu pre-build \
+                --frontend "${frontend}"
             '';
 
             postInstall = ''
-              install -Dm644 ${desktopItem}/share/applications/mwaune.desktop \
-                $out/share/applications/mwaune.desktop
-
-              if [ -f src-tauri/icons/32x32.png ]; then
-                install -Dm644 src-tauri/icons/32x32.png \
-                  $out/share/icons/hicolor/32x32/apps/mwaune.png
-              fi
-              if [ -f src-tauri/icons/128x128.png ]; then
-                install -Dm644 src-tauri/icons/128x128.png \
-                  $out/share/icons/hicolor/128x128/apps/mwaune.png
-              fi
-              if [ -f "src-tauri/icons/128x128@2x.png" ]; then
-                install -Dm644 "src-tauri/icons/128x128@2x.png" \
-                  $out/share/icons/hicolor/256x256/apps/mwaune.png
-              fi
-
-              mkdir -p $out/libexec
-              mv "$out/bin/mwaune" "$out/libexec/mwaune-gui"
-
-              wrapProgram $out/libexec/mwaune-gui \
-                --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.git ]}" \
-                --prefix XDG_DATA_DIRS : "${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}" \
-                --prefix GIO_EXTRA_MODULES : "${pkgs.glib-networking}/lib/gio/modules" \
-                --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : "${pkgs.lib.makeSearchPath "lib/gstreamer-1.0" gstPlugins}" \
-                --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath runtimeLibs}" \
-                --set-default GTK_USE_PORTAL "1" \
-                --set-default WEBKIT_DISABLE_DMABUF_RENDERER "1" \
-                --set-default WEBKIT_DISABLE_COMPOSITING_MODE "1"
-
-              makeWrapper ${pkgs.babashka}/bin/bb$out/bin/mwaune \
-                --add-flags "${mwauneCli}/share/mwaune/mwaune-cli.clj" \
-                --set MWAUNE_GUI_BIN "$out/libexec/mwaune-gui" \
-                --set MWAUNE_VERSION "${mwauneVersion}"
+              ${nu} ${nixScripts}/mwaune.nu post-install \
+                --runtime-shell "${pkgs.runtimeShell}" \
+                --desktop-item "${desktopItem}" \
+                --git-bin-path "${pkgs.lib.makeBinPath [ pkgs.git ]}" \
+                --xdg-data-dirs "${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}" \
+                --gio-extra-modules "${pkgs.glib-networking}/lib/gio/modules" \
+                --gst-plugin-path "${pkgs.lib.makeSearchPath "lib/gstreamer-1.0" gstPlugins}" \
+                --ld-library-path "${pkgs.lib.makeLibraryPath runtimeLibs}" \
+                --babashka-bin "${pkgs.babashka}/bin/bb" \
+                --cli-script "${mwauneCli}/share/mwaune/mwaune-cli.clj" \
+                --version "${mwauneVersion}"
             '';
 
             TAURI_SKIP_BUILD = "1";
@@ -279,13 +255,12 @@
             RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
 
             shellHook = ''
-              export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:$XDG_DATA_DIRS"
-              export GIO_EXTRA_MODULES="${pkgs.glib-networking}/lib/gio/modules"
-              export GTK_USE_PORTAL=1
-              export WEBKIT_DISABLE_DMABUF_RENDERER=1
-              export WEBKIT_DISABLE_COMPOSITING_MODE=1
-
-              echo "HI!"
+              _mwaune_env="$(${nu} ${nixScripts}/dev-shell-hook.nu \
+                --gsettings-schemas "${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}" \
+                --gtk3-schemas "${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}" \
+                --gio-modules "${pkgs.glib-networking}/lib/gio/modules")"
+              eval "$_mwaune_env"
+              unset _mwaune_env
             '';
           };
         }

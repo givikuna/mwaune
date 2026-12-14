@@ -5,10 +5,11 @@
   pkgs,
   ...
 }:
-
 let
   cfg = config.programs.mwaune;
   shared = import ./options.nix { inherit lib; };
+  nixScripts = ./scripts;
+  nu = "${pkgs.nushell}/bin/nu --no-config-file";
 
   homeDir = lib.removeSuffix "/" config.home.homeDirectory;
   defaultDataDir = "${homeDir}/.mwaune";
@@ -42,11 +43,11 @@ let
   wrappedPackage = pkgs.symlinkJoin {
     name = "${cfg.package.pname or "mwaune"}-configured-${cfg.package.version or "0.1.0"}";
     paths = [ cfg.package ];
-    nativeBuildInputs = [ pkgs.makeWrapper ];
     postBuild = ''
-      rm -f $out/bin/mwaune
-      makeWrapper ${cfg.package}/bin/mwaune $out/bin/mwaune \
-        --set-default MWAUNE_DATA_DIR "${resolvedDataDir}"
+      ${nu} ${nixScripts}/hm.nu wrap-package \
+        --runtime-shell "${pkgs.runtimeShell}" \
+        --package-bin "${cfg.package}/bin/mwaune" \
+        --data-dir "${resolvedDataDir}"
     '';
   };
 in
@@ -82,11 +83,10 @@ in
 
     home.activation = lib.mkIf (cfg.manageConfig && !isUnderHome) {
       mwauneExternalConfig = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-        if run mkdir -p "${resolvedDataDir}" 2>/dev/null; then
-          run ln -sfn "${configJson}" "${resolvedDataDir}/config.json"
-        else
-          echo "[mwaune] warning: unable to create ${resolvedDataDir} (is the drive mounted?); skipping config.json symlink"
-        fi
+        DRY_RUN="''${DRY_RUN:-}" VERBOSE="''${VERBOSE:-}" \
+          ${nu} ${nixScripts}/hm.nu external-config \
+            --data-dir "${resolvedDataDir}" \
+            --config-json "${configJson}"
       '';
     };
   };
