@@ -190,7 +190,7 @@
             meta = with pkgs.lib; {
               description = "Local TUI-inspired book and paper management platform";
               homepage = "https://github.com/givikuna/mwaune";
-              license = licenses.isc;
+              license = licenses.mit;
               mainProgram = "mwaune";
               platforms = platforms.linux;
             };

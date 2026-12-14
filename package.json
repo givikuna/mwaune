@@ -1,6 +1,6 @@
 {
     "name": "mwaune",
-    "version": "1.0.0",
+    "version": "0.0.1.1",
     "description": "Book reading and management software for local book repositories. Reads pdfs, epubs, and such.",
     "homepage": "https://github.com/givikuna/mwaune#readme",
     "bugs": {
