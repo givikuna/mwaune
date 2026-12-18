@@ -1,7 +1,7 @@
 {
     "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
     "productName": "mwaune",
-    "version": "0.0.1.1",
+    "version": "0.0.1",
     "identifier": "com.mwaune.app",
     "build": {
         "frontendDist": "../dist",

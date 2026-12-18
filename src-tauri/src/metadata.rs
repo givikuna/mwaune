@@ -25,10 +25,22 @@ impl MetadataStore {
     pub fn save(&self, data_dir: &Path) -> Result<()> {
         std::fs::create_dir_all(data_dir)?;
 
-        std::fs::write(
-            data_dir.join("metadata.json"),
-            serde_json::to_string_pretty(self)?,
-        )?;
+        let path: PathBuf = data_dir.join("metadata.json");
+        let tmp_path: PathBuf = data_dir.join(format!(
+            ".metadata.json.tmp.{}",
+            uuid::Uuid::new_v4()
+        ));
+        let payload: String = serde_json::to_string_pretty(self)?;
+
+        if let Err(err) = std::fs::write(&tmp_path, payload) {
+            let _: Result<(), std::io::Error> = std::fs::remove_file(&tmp_path);
+            return Err(err.into());
+        }
+
+        if let Err(err) = std::fs::rename(&tmp_path, &path) {
+            let _: Result<(), std::io::Error> = std::fs::remove_file(&tmp_path);
+            return Err(err.into());
+        }
 
         Ok(())
     }

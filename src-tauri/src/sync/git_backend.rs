@@ -6,14 +6,20 @@ use std::process::{Command, Output};
 use chrono::{DateTime, Utc};
 
 use crate::config::{GitProvider, GitRemoteConfig};
+use crate::sync::archive::atomic_write_file;
 use crate::sync::manifest::{
-    parse_any_manifest, AnyVaultManifest, VaultManifest, VaultManifestV2,
-    MANIFEST_FILENAME, OBJECTS_DIR_NAME, STATE_FILENAME_ENC,
-    STATE_FILENAME_PLAIN,
+    parse_manifest, VaultManifest, MANIFEST_FILENAME, OBJECTS_DIR_NAME,
+    TREE_FILENAME_ENC, TREE_FILENAME_PLAIN,
 };
 use crate::sync::SyncError;
 
 pub const LAST_PULL_SHA_FILE: &str = ".mwaune-last-pull-sha";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteHead {
+    pub branch: String,
+    pub sha: String,
+}
 
 pub struct GitPushOutput {
     pub branch: String,
@@ -27,30 +33,19 @@ pub struct PushWorkspace {
     pub default_branch: String,
     pub sync_branch: String,
     pub base_commit_sha: Option<String>,
-    pub existing_manifest: Option<AnyVaultManifest>,
+    pub existing_manifest: Option<VaultManifest>,
+}
+
+pub struct PulledRepo {
+    pub manifest: VaultManifest,
+    pub repo_dir: PathBuf,
+    pub commit_sha: String,
 }
 
 pub struct CompactOutput {
     pub default_branch: String,
     pub previous_sha: String,
     pub commit_sha: String,
-}
-
-pub enum PulledRepoContent {
-    VaultV1 {
-        manifest: VaultManifest,
-        chunk_blobs: Vec<Vec<u8>>,
-        commit_sha: String,
-    },
-    VaultV2 {
-        manifest: VaultManifestV2,
-        repo_dir: PathBuf,
-        commit_sha: String,
-    },
-    PlainDir {
-        repo_dir: PathBuf,
-        commit_sha: String,
-    },
 }
 
 pub fn make_sync_branch_name(now_unix: i64) -> String {
@@ -116,6 +111,40 @@ pub fn build_pr_url(
     Some(url)
 }
 
+pub fn parse_ls_remote_head(output: &str) -> Option<(Option<String>, String)> {
+    let mut branch: Option<String> = None;
+    let mut sha: Option<String> = None;
+
+    for line in output.lines() {
+        let trimmed: &str = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("ref:") {
+            let mut parts: std::str::SplitWhitespace<'_> =
+                rest.split_whitespace();
+            if let (Some(ref_name), Some("HEAD")) = (parts.next(), parts.next())
+            {
+                if let Some(name) = ref_name.strip_prefix("refs/heads/") {
+                    if !name.is_empty() {
+                        branch = Some(name.to_string());
+                    }
+                }
+            }
+        } else {
+            let mut parts: std::str::SplitWhitespace<'_> =
+                trimmed.split_whitespace();
+            if let (Some(oid), Some("HEAD")) = (parts.next(), parts.next()) {
+                if !oid.is_empty() {
+                    sha = Some(oid.to_string());
+                }
+            }
+        }
+    }
+
+    sha.map(|s: String| -> (Option<String>, String) { (branch, s) })
+}
+
 pub fn repo_cache_dir(remote_url: &str) -> PathBuf {
     let cache_root: PathBuf = dirs::cache_dir()
         .or_else(dirs::home_dir)
@@ -160,7 +189,60 @@ fn run_git(
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-fn ensure_working_clone(remote_url: &str) -> Result<PathBuf, SyncError> {
+fn resolve_branch_for_sha(
+    remote_url: &str,
+    target_sha: &str,
+) -> Result<String, SyncError> {
+    let heads: String = run_git(None, &["ls-remote", "--heads", remote_url])?;
+    let mut matches: Vec<String> = Vec::new();
+
+    for line in heads.lines() {
+        let mut parts: std::str::SplitWhitespace<'_> = line.split_whitespace();
+        if let (Some(oid), Some(ref_name)) = (parts.next(), parts.next()) {
+            if oid == target_sha {
+                if let Some(branch) = ref_name.strip_prefix("refs/heads/") {
+                    matches.push(branch.to_string());
+                }
+            }
+        }
+    }
+
+    for preferred in ["main", "master"] {
+        if matches.iter().any(|b: &String| -> bool { b == preferred }) {
+            return Ok(preferred.to_string());
+        }
+    }
+
+    Ok(matches
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| -> String { "main".to_string() }))
+}
+
+pub fn ls_remote_head(
+    remote_url: &str,
+) -> Result<Option<RemoteHead>, SyncError> {
+    let out: String = run_git(
+        None,
+        &["ls-remote", "--symref", remote_url, "HEAD"],
+    )?;
+
+    let Some((branch_opt, sha)) = parse_ls_remote_head(&out) else {
+        return Ok(None);
+    };
+
+    let branch: String = match branch_opt {
+        | Some(b) => b,
+        | None => resolve_branch_for_sha(remote_url, &sha)?,
+    };
+
+    Ok(Some(RemoteHead { branch, sha }))
+}
+
+fn ensure_working_clone(
+    remote_url: &str,
+    head: Option<&RemoteHead>,
+) -> Result<PathBuf, SyncError> {
     let repo_dir: PathBuf = repo_cache_dir(remote_url);
 
     if repo_dir.join(".git").is_dir() {
@@ -168,122 +250,66 @@ fn ensure_working_clone(remote_url: &str) -> Result<PathBuf, SyncError> {
             Some(&repo_dir),
             &["remote", "set-url", "origin", remote_url],
         )?;
-        let _: String = run_git(
-            Some(&repo_dir),
-            &["fetch", "origin", "--prune", "--depth", "1"],
-        )?;
-        let _: Result<String, SyncError> = run_git(
-            Some(&repo_dir),
-            &["remote", "set-head", "origin", "--auto"],
-        );
-        return Ok(repo_dir);
-    }
-
-    if repo_dir.exists() {
-        let _: Result<(), std::io::Error> = fs::remove_dir_all(&repo_dir);
-    }
-
-    if let Some(parent) = repo_dir.parent() {
-        fs::create_dir_all(parent).map_err(
+    } else {
+        if repo_dir.exists() {
+            let _: Result<(), std::io::Error> = fs::remove_dir_all(&repo_dir);
+        }
+        fs::create_dir_all(&repo_dir).map_err(
             |e: std::io::Error| -> SyncError {
                 SyncError::Git(format!("Failed creating git cache dir: {e}"))
             },
         )?;
+        let _: String = run_git(Some(&repo_dir), &["init", "--quiet"])?;
+        let _: String = run_git(
+            Some(&repo_dir),
+            &["remote", "add", "origin", remote_url],
+        )?;
     }
 
-    let repo_str: &str = repo_dir.to_str().ok_or_else(|| -> SyncError {
-        SyncError::Git("Invalid UTF-8 cache path".to_string())
-    })?;
+    if let Some(remote_head) = head {
+        let tracking_ref: String =
+            format!("refs/remotes/origin/{}", remote_head.branch);
+        let local_sha: Option<String> = run_git(
+            Some(&repo_dir),
+            &["rev-parse", "--verify", "--quiet", &tracking_ref],
+        )
+        .ok();
 
-    let _: String = run_git(
-        None,
-        &["clone", "--depth", "1", remote_url, repo_str],
-    )?;
+        if local_sha.as_deref() != Some(remote_head.sha.as_str()) {
+            let refspec: String = format!(
+                "+refs/heads/{}:{tracking_ref}",
+                remote_head.branch
+            );
+            let _: String = run_git(
+                Some(&repo_dir),
+                &["fetch", "--depth", "1", "origin", &refspec],
+            )?;
+        }
+    }
+
     Ok(repo_dir)
 }
 
-fn detect_default_branch(repo_dir: &Path) -> String {
-    if let Ok(symref) = run_git(
-        Some(repo_dir),
-        &["symbolic-ref", "refs/remotes/origin/HEAD"],
-    ) {
-        if let Some(branch) = symref.strip_prefix("refs/remotes/origin/") {
-            if !branch.is_empty() {
-                return branch.to_string();
-            }
-        }
-    }
-
-    for candidate in ["main", "master"] {
-        let ref_name: String = format!("refs/remotes/origin/{candidate}");
-        if run_git(
-            Some(repo_dir),
-            &["show-ref", "--verify", "--quiet", &ref_name],
-        )
-        .is_ok()
-        {
-            return candidate.to_string();
-        }
-    }
-
-    "main".to_string()
-}
-
-fn remote_branch_exists(repo_dir: &Path, branch: &str) -> bool {
-    let ref_name: String = format!("refs/remotes/origin/{branch}");
-    run_git(
-        Some(repo_dir),
-        &["show-ref", "--verify", "--quiet", &ref_name],
-    )
-    .is_ok()
-}
-
-fn has_any_remote_branch(repo_dir: &Path) -> bool {
-    run_git(
-        Some(repo_dir),
-        &["for-each-ref", "refs/remotes/origin"],
-    )
-    .map(|out: String| -> bool { !out.trim().is_empty() })
-    .unwrap_or(false)
-}
-
-fn is_legacy_root_vault_file(name: &str) -> bool {
-    name == "vault.mwaune" || name.starts_with("vault.part")
-}
-
-pub fn repo_has_only_expected_vault_files(
-    repo_dir: &Path,
-    expected_state_filename: &str,
-    expected_object_filenames: &HashSet<String>,
-) -> Result<bool, SyncError> {
-    let other_state: &str = if expected_state_filename == STATE_FILENAME_ENC {
-        STATE_FILENAME_PLAIN
+fn is_stale_root_vault_file(name: &str, keep_tree_filename: &str) -> bool {
+    let other_tree: &str = if keep_tree_filename == TREE_FILENAME_ENC {
+        TREE_FILENAME_PLAIN
     } else {
-        STATE_FILENAME_ENC
+        TREE_FILENAME_ENC
     };
 
-    let root_entries: Vec<DirEntry> = fs::read_dir(repo_dir)
-        .map_err(|e: std::io::Error| -> SyncError {
-            SyncError::Git(format!("Failed reading repo dir: {e}"))
-        })?
-        .collect::<Result<Vec<DirEntry>, std::io::Error>>()
-        .map_err(|e: std::io::Error| -> SyncError {
-            SyncError::Git(format!("Repo dir entry error: {e}"))
-        })?;
+    name == other_tree
+        || name == "state.enc"
+        || name == "state.zst"
+        || name == "vault.mwaune"
+        || name.starts_with("vault.part")
+}
 
-    for entry in root_entries {
-        let name: String = entry.file_name().to_string_lossy().to_string();
-        if is_legacy_root_vault_file(&name) || name == other_state {
-            return Ok(false);
-        }
-    }
-
-    let objects_dir: PathBuf = repo_dir.join(OBJECTS_DIR_NAME);
-    if !objects_dir.exists() {
-        return Ok(expected_object_filenames.is_empty());
-    }
-
-    let obj_entries: Vec<DirEntry> = fs::read_dir(&objects_dir)
+fn collect_object_rel_keys(
+    objects_dir: &Path,
+    cur_dir: &Path,
+    out: &mut Vec<(String, PathBuf)>,
+) -> Result<(), SyncError> {
+    let entries: Vec<DirEntry> = fs::read_dir(cur_dir)
         .map_err(|e: std::io::Error| -> SyncError {
             SyncError::Git(format!("Failed reading objects dir: {e}"))
         })?
@@ -292,29 +318,29 @@ pub fn repo_has_only_expected_vault_files(
             SyncError::Git(format!("Objects dir entry error: {e}"))
         })?;
 
-    let mut actual_count: usize = 0;
-    for entry in obj_entries {
-        let name: String = entry.file_name().to_string_lossy().to_string();
-        if !expected_object_filenames.contains(&name) {
-            return Ok(false);
+    for entry in entries {
+        let path: PathBuf = entry.path();
+        if path.is_dir() {
+            collect_object_rel_keys(objects_dir, &path, out)?;
+        } else if path.is_file() {
+            let rel: &Path = path.strip_prefix(objects_dir).map_err(
+                |e: std::path::StripPrefixError| -> SyncError {
+                    SyncError::Git(format!("Objects strip prefix error: {e}"))
+                },
+            )?;
+            let key: String = rel.to_string_lossy().replace('\\', "/");
+            out.push((key, path));
         }
-        actual_count += 1;
     }
 
-    Ok(actual_count == expected_object_filenames.len())
+    Ok(())
 }
 
-pub fn cleanup_repo_for_v2(
+pub fn repo_has_only_expected_vault_files(
     repo_dir: &Path,
-    keep_state_filename: &str,
-    keep_object_filenames: &HashSet<String>,
-) -> Result<(), SyncError> {
-    let other_state: &str = if keep_state_filename == STATE_FILENAME_ENC {
-        STATE_FILENAME_PLAIN
-    } else {
-        STATE_FILENAME_ENC
-    };
-
+    expected_tree_filename: &str,
+    expected_object_rel_keys: &HashSet<String>,
+) -> Result<bool, SyncError> {
     let root_entries: Vec<DirEntry> = fs::read_dir(repo_dir)
         .map_err(|e: std::io::Error| -> SyncError {
             SyncError::Git(format!("Failed reading repo dir: {e}"))
@@ -326,7 +352,47 @@ pub fn cleanup_repo_for_v2(
 
     for entry in root_entries {
         let name: String = entry.file_name().to_string_lossy().to_string();
-        if is_legacy_root_vault_file(&name) || name == other_state {
+        if is_stale_root_vault_file(&name, expected_tree_filename) {
+            return Ok(false);
+        }
+    }
+
+    let objects_dir: PathBuf = repo_dir.join(OBJECTS_DIR_NAME);
+    if !objects_dir.exists() {
+        return Ok(expected_object_rel_keys.is_empty());
+    }
+
+    let mut actual: Vec<(String, PathBuf)> = Vec::new();
+    collect_object_rel_keys(&objects_dir, &objects_dir, &mut actual)?;
+
+    if actual.len() != expected_object_rel_keys.len() {
+        return Ok(false);
+    }
+
+    Ok(
+        actual.iter().all(|(k, _): &(String, PathBuf)| -> bool {
+            expected_object_rel_keys.contains(k)
+        }),
+    )
+}
+
+pub fn cleanup_repo_for_v3(
+    repo_dir: &Path,
+    keep_tree_filename: &str,
+    keep_object_rel_keys: &HashSet<String>,
+) -> Result<(), SyncError> {
+    let root_entries: Vec<DirEntry> = fs::read_dir(repo_dir)
+        .map_err(|e: std::io::Error| -> SyncError {
+            SyncError::Git(format!("Failed reading repo dir: {e}"))
+        })?
+        .collect::<Result<Vec<DirEntry>, std::io::Error>>()
+        .map_err(|e: std::io::Error| -> SyncError {
+            SyncError::Git(format!("Repo dir entry error: {e}"))
+        })?;
+
+    for entry in root_entries {
+        let name: String = entry.file_name().to_string_lossy().to_string();
+        if is_stale_root_vault_file(&name, keep_tree_filename) {
             fs::remove_file(entry.path()).map_err(
                 |e: std::io::Error| -> SyncError {
                     SyncError::Git(format!("Failed removing stale {name}: {e}"))
@@ -337,7 +403,22 @@ pub fn cleanup_repo_for_v2(
 
     let objects_dir: PathBuf = repo_dir.join(OBJECTS_DIR_NAME);
     if objects_dir.is_dir() {
-        let obj_entries: Vec<DirEntry> = fs::read_dir(&objects_dir)
+        let mut actual: Vec<(String, PathBuf)> = Vec::new();
+        collect_object_rel_keys(&objects_dir, &objects_dir, &mut actual)?;
+
+        for (key, path) in actual {
+            if !keep_object_rel_keys.contains(&key) {
+                fs::remove_file(&path).map_err(
+                    |e: std::io::Error| -> SyncError {
+                        SyncError::Git(format!(
+                            "Failed removing stale object {key}: {e}"
+                        ))
+                    },
+                )?;
+            }
+        }
+
+        let bucket_entries: Vec<DirEntry> = fs::read_dir(&objects_dir)
             .map_err(|e: std::io::Error| -> SyncError {
                 SyncError::Git(format!("Failed reading objects dir: {e}"))
             })?
@@ -346,27 +427,10 @@ pub fn cleanup_repo_for_v2(
                 SyncError::Git(format!("Objects dir entry error: {e}"))
             })?;
 
-        for entry in obj_entries {
-            let name: String = entry.file_name().to_string_lossy().to_string();
-            if !keep_object_filenames.contains(&name) {
-                let path: PathBuf = entry.path();
-                if path.is_dir() {
-                    fs::remove_dir_all(&path).map_err(
-                        |e: std::io::Error| -> SyncError {
-                            SyncError::Git(format!(
-                                "Failed removing stale dir {name}: {e}"
-                            ))
-                        },
-                    )?;
-                } else {
-                    fs::remove_file(&path).map_err(
-                        |e: std::io::Error| -> SyncError {
-                            SyncError::Git(format!(
-                                "Failed removing stale object {name}: {e}"
-                            ))
-                        },
-                    )?;
-                }
+        for entry in bucket_entries {
+            let path: PathBuf = entry.path();
+            if path.is_dir() {
+                let _: Result<(), std::io::Error> = fs::remove_dir(&path);
             }
         }
     }
@@ -378,44 +442,44 @@ pub fn prepare_push_workspace(
     remote: &GitRemoteConfig,
     now_unix: i64,
 ) -> Result<PushWorkspace, SyncError> {
-    let repo_dir: PathBuf = ensure_working_clone(&remote.url)?;
-    let default_branch: String = detect_default_branch(&repo_dir);
+    let remote_head: Option<RemoteHead> = ls_remote_head(&remote.url)?;
+    let repo_dir: PathBuf =
+        ensure_working_clone(&remote.url, remote_head.as_ref())?;
     let sync_branch: String = make_sync_branch_name(now_unix);
 
-    let base_commit_sha: Option<String> =
-        if remote_branch_exists(&repo_dir, &default_branch) {
-            let base_ref: String = format!("origin/{default_branch}");
-            let _: String = run_git(
-                Some(&repo_dir),
-                &["checkout", "-B", &sync_branch, &base_ref],
-            )?;
-            let _: String = run_git(Some(&repo_dir), &["clean", "-fd"])?;
-            let sha: String = run_git(Some(&repo_dir), &["rev-parse", "HEAD"])?;
-            Some(sha)
-        } else {
-            let _: String = run_git(
-                Some(&repo_dir),
-                &["checkout", "--orphan", &sync_branch],
-            )?;
-            let _: Result<String, SyncError> = run_git(
-                Some(&repo_dir),
-                &["rm", "-rf", "--ignore-unmatch", "."],
-            );
-            let _: String = run_git(Some(&repo_dir), &["clean", "-fd"])?;
-            None
+    let (default_branch, base_commit_sha): (String, Option<String>) =
+        match remote_head {
+            | Some(head) => {
+                let base_ref: String =
+                    format!("refs/remotes/origin/{}", head.branch);
+                let _: String = run_git(
+                    Some(&repo_dir),
+                    &["checkout", "-B", &sync_branch, &base_ref],
+                )?;
+                let _: String = run_git(Some(&repo_dir), &["clean", "-fd"])?;
+                (head.branch, Some(head.sha))
+            },
+            | None => {
+                let _: String = run_git(
+                    Some(&repo_dir),
+                    &["checkout", "--orphan", &sync_branch],
+                )?;
+                let _: Result<String, SyncError> = run_git(
+                    Some(&repo_dir),
+                    &["rm", "-rf", "--ignore-unmatch", "."],
+                );
+                let _: String = run_git(Some(&repo_dir), &["clean", "-fd"])?;
+                ("main".to_string(), None)
+            },
         };
 
     let manifest_path: PathBuf = repo_dir.join(MANIFEST_FILENAME);
-    let existing_manifest: Option<AnyVaultManifest> = if manifest_path.is_file()
-    {
-        let raw: String = fs::read_to_string(&manifest_path).map_err(
-            |e: std::io::Error| -> SyncError {
-                SyncError::InvalidManifest(format!(
-                    "Unreadable {MANIFEST_FILENAME}: {e}"
-                ))
+    let existing_manifest: Option<VaultManifest> = if manifest_path.is_file() {
+        fs::read_to_string(&manifest_path).ok().and_then(
+            |raw: String| -> Option<VaultManifest> {
+                parse_manifest(&raw).ok()
             },
-        )?;
-        Some(parse_any_manifest(&raw)?)
+        )
     } else {
         None
     };
@@ -476,6 +540,15 @@ pub fn commit_and_push_workspace(
         ],
     )?;
 
+    let _: Result<String, SyncError> = run_git(
+        Some(&ws.repo_dir),
+        &["checkout", "--detach", "HEAD"],
+    );
+    let _: Result<String, SyncError> = run_git(
+        Some(&ws.repo_dir),
+        &["branch", "-D", &ws.sync_branch],
+    );
+
     let pr_url: Option<String> = build_pr_url(
         remote.provider,
         &remote.url,
@@ -495,22 +568,22 @@ pub fn compact_remote_branch(
     remote: &GitRemoteConfig,
     commit_msg: &str,
 ) -> Result<CompactOutput, SyncError> {
-    let repo_dir: PathBuf = ensure_working_clone(&remote.url)?;
-    let default_branch: String = detect_default_branch(&repo_dir);
+    let remote_head: RemoteHead =
+        ls_remote_head(&remote.url)?.ok_or_else(|| -> SyncError {
+            SyncError::Git(
+                "Remote repository has no branch to compact".to_string(),
+            )
+        })?;
 
-    if !remote_branch_exists(&repo_dir, &default_branch) {
-        return Err(SyncError::Git(format!(
-            "Remote repository has no '{default_branch}' branch to compact"
-        )));
-    }
-
-    let base_ref: String = format!("origin/{default_branch}");
-    let previous_sha: String =
-        run_git(Some(&repo_dir), &["rev-parse", &base_ref])?;
+    let repo_dir: PathBuf =
+        ensure_working_clone(&remote.url, Some(&remote_head))?;
+    let default_branch: String = remote_head.branch;
+    let previous_sha: String = remote_head.sha;
+    let base_ref: String = format!("refs/remotes/origin/{default_branch}");
 
     let _: String = run_git(
         Some(&repo_dir),
-        &["checkout", "--force", &base_ref],
+        &["checkout", "--force", "--detach", &base_ref],
     )?;
     let _: String = run_git(Some(&repo_dir), &["clean", "-fd"])?;
 
@@ -545,13 +618,14 @@ pub fn compact_remote_branch(
         &["push", &lease_arg, "origin", &refspec],
     )?;
 
+    let fetch_spec: String = format!("+refs/heads/{default_branch}:{base_ref}");
     let _: Result<String, SyncError> = run_git(
         Some(&repo_dir),
-        &["fetch", "origin", "--prune", "--depth", "1"],
+        &["fetch", "--depth", "1", "origin", &fetch_spec],
     );
     let _: Result<String, SyncError> = run_git(
         Some(&repo_dir),
-        &["checkout", "--force", &base_ref],
+        &["checkout", "--force", "--detach", &base_ref],
     );
     let _: Result<String, SyncError> =
         run_git(Some(&repo_dir), &["branch", "-D", &temp_branch]);
@@ -576,131 +650,72 @@ pub fn write_last_pull_sha(
     local_path: &Path,
     sha: &str,
 ) -> Result<(), SyncError> {
-    fs::create_dir_all(local_path).map_err(
-        |e: std::io::Error| -> SyncError {
-            SyncError::Git(format!(
-                "Failed creating {}: {e}",
-                local_path.display()
-            ))
-        },
-    )?;
-    fs::write(local_path.join(LAST_PULL_SHA_FILE), sha).map_err(
-        |e: std::io::Error| -> SyncError {
-            SyncError::Git(format!(
-                "Failed writing {LAST_PULL_SHA_FILE}: {e}"
-            ))
-        },
+    atomic_write_file(
+        &local_path.join(LAST_PULL_SHA_FILE),
+        sha.as_bytes(),
     )
 }
 
-fn read_checked_out_repo(
-    repo_dir: &Path,
-    default_branch: &str,
-) -> Result<PulledRepoContent, SyncError> {
-    let base_ref: String = format!("origin/{default_branch}");
+fn checkout_and_read_repo(
+    repo_dir: PathBuf,
+    remote_head: &RemoteHead,
+) -> Result<PulledRepo, SyncError> {
+    let base_ref: String =
+        format!("refs/remotes/origin/{}", remote_head.branch);
     let _: String = run_git(
-        Some(repo_dir),
-        &["checkout", "--force", &base_ref],
+        Some(&repo_dir),
+        &["checkout", "--force", "--detach", &base_ref],
     )?;
-    let _: String = run_git(Some(repo_dir), &["clean", "-fd"])?;
+    let _: String = run_git(Some(&repo_dir), &["clean", "-fd"])?;
 
-    let commit_sha: String = run_git(Some(repo_dir), &["rev-parse", "HEAD"])?;
     let manifest_path: PathBuf = repo_dir.join(MANIFEST_FILENAME);
+    let manifest_raw: String = fs::read_to_string(&manifest_path).map_err(
+        |e: std::io::Error| -> SyncError {
+            SyncError::InvalidManifest(format!(
+                "Unreadable {MANIFEST_FILENAME}: {e}"
+            ))
+        },
+    )?;
 
-    if manifest_path.is_file() {
-        let manifest_raw: String = fs::read_to_string(&manifest_path).map_err(
-            |e: std::io::Error| -> SyncError {
-                SyncError::InvalidManifest(format!(
-                    "Unreadable {MANIFEST_FILENAME}: {e}"
-                ))
-            },
-        )?;
+    let manifest: VaultManifest = parse_manifest(&manifest_raw)?;
 
-        return match parse_any_manifest(&manifest_raw)? {
-            | AnyVaultManifest::V2(manifest) => {
-                Ok(PulledRepoContent::VaultV2 {
-                    manifest,
-                    repo_dir: repo_dir.to_path_buf(),
-                    commit_sha,
-                })
-            },
-            | AnyVaultManifest::V1(manifest) => {
-                let mut chunk_blobs: Vec<Vec<u8>> =
-                    Vec::with_capacity(manifest.chunks.len());
-                for entry in &manifest.chunks {
-                    let chunk_path: PathBuf = repo_dir.join(&entry.filename);
-                    let bytes: Vec<u8> = fs::read(&chunk_path).map_err(
-                        |e: std::io::Error| -> SyncError {
-                            SyncError::Git(format!(
-                                "Missing chunk file {}: {e}",
-                                entry.filename
-                            ))
-                        },
-                    )?;
-                    chunk_blobs.push(bytes);
-                }
-
-                Ok(PulledRepoContent::VaultV1 {
-                    manifest,
-                    chunk_blobs,
-                    commit_sha,
-                })
-            },
-        };
-    }
-
-    if repo_dir.join("metadata.json").is_file() {
-        return Ok(PulledRepoContent::PlainDir {
-            repo_dir: repo_dir.to_path_buf(),
-            commit_sha,
-        });
-    }
-
-    Err(SyncError::InvalidManifest(format!(
-        "Repository contains neither {MANIFEST_FILENAME} nor metadata.json"
-    )))
+    Ok(PulledRepo {
+        manifest,
+        repo_dir,
+        commit_sha: remote_head.sha.clone(),
+    })
 }
 
 pub fn pull_repo_content(
     remote: &GitRemoteConfig,
-) -> Result<PulledRepoContent, SyncError> {
-    let repo_dir: PathBuf = ensure_working_clone(&remote.url)?;
-    let default_branch: String = detect_default_branch(&repo_dir);
+) -> Result<PulledRepo, SyncError> {
+    let remote_head: RemoteHead =
+        ls_remote_head(&remote.url)?.ok_or_else(|| -> SyncError {
+            SyncError::Git("Remote repository has no commits yet".to_string())
+        })?;
 
-    if !remote_branch_exists(&repo_dir, &default_branch) {
-        return Err(SyncError::Git(format!(
-            "Remote repository has no '{default_branch}' branch yet"
-        )));
-    }
-
-    read_checked_out_repo(&repo_dir, &default_branch)
+    let repo_dir: PathBuf =
+        ensure_working_clone(&remote.url, Some(&remote_head))?;
+    checkout_and_read_repo(repo_dir, &remote_head)
 }
 
 pub fn pull_repo_content_if_updated(
     remote: &GitRemoteConfig,
     local_path: &Path,
-) -> Result<Option<PulledRepoContent>, SyncError> {
-    let repo_dir: PathBuf = ensure_working_clone(&remote.url)?;
-    let default_branch: String = detect_default_branch(&repo_dir);
+) -> Result<Option<PulledRepo>, SyncError> {
+    let Some(remote_head) = ls_remote_head(&remote.url)? else {
+        return Ok(None);
+    };
 
-    if !remote_branch_exists(&repo_dir, &default_branch) {
-        if !has_any_remote_branch(&repo_dir) {
-            return Ok(None);
-        }
-        return Err(SyncError::Git(format!(
-            "Remote repository has no '{default_branch}' branch yet"
-        )));
-    }
-
-    let base_ref: String = format!("origin/{default_branch}");
-    let remote_sha: String =
-        run_git(Some(&repo_dir), &["rev-parse", &base_ref])?;
     let local_meta_exists: bool = local_path.join("metadata.json").is_file();
     let last_sha: Option<String> = read_last_pull_sha(local_path);
-
-    if local_meta_exists && last_sha.as_deref() == Some(remote_sha.as_str()) {
+    if local_meta_exists
+        && last_sha.as_deref() == Some(remote_head.sha.as_str())
+    {
         return Ok(None);
     }
 
-    read_checked_out_repo(&repo_dir, &default_branch).map(Some)
+    let repo_dir: PathBuf =
+        ensure_working_clone(&remote.url, Some(&remote_head))?;
+    checkout_and_read_repo(repo_dir, &remote_head).map(Some)
 }

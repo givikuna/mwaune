@@ -3,62 +3,22 @@ use std::fs::{self, DirEntry, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use tar::{Archive, Builder, EntryType, Header};
-use zstd::stream::read::Decoder as ZstdDecoder;
-use zstd::stream::write::Encoder as ZstdEncoder;
-
 use crate::sync::crypto::{
-    object_chunk_aad, open_blob, seal_blob, GCM_TAG_LEN, KEY_LEN, NONCE_LEN,
+    hash_bytes_object_id, object_chunk_aad, open_blob, seal_blob, GCM_TAG_LEN,
+    KEY_LEN, NONCE_LEN,
 };
 use crate::sync::manifest::{
-    is_safe_chunk_filename, verify_blob_checksum, ChunkEntry, IndexedObject,
-    VaultStateIndex, STATE_INDEX_FILENAME,
+    is_safe_filename, object_chunk_path, verify_blob_checksum, ChunkEntry,
+    EntryKind, VaultEntry,
 };
 use crate::sync::SyncError;
 
 pub const MAX_CHUNK_BYTES: usize = 89 * 1024 * 1024;
-pub const MAX_OBJECT_PLAINTEXT_CHUNK: usize =
+pub const MAX_ENCRYPTED_CHUNK_PLAIN: usize =
     MAX_CHUNK_BYTES - NONCE_LEN - GCM_TAG_LEN;
-pub const SINGLE_VAULT_FILENAME: &str = "vault.mwaune";
 pub const ZSTD_LEVEL: i32 = 3;
 
-const ALLOWED_TOP_ENTRIES: [&str; 4] =
-    ["metadata.json", "books", "covers", "notes"];
-const ALLOWED_STATE_ENTRIES: [&str; 3] =
-    ["metadata.json", "notes", STATE_INDEX_FILENAME];
-const ALLOWED_OBJECT_DIRS: [&str; 2] = ["books", "covers"];
-
-pub fn compute_chunk_ranges(
-    total_len: usize,
-    max_chunk_bytes: usize,
-) -> Vec<(usize, usize)> {
-    assert!(max_chunk_bytes > 0, "max_chunk_bytes must be > 0");
-
-    if total_len == 0 {
-        return vec![(0, 0)];
-    }
-
-    if total_len <= max_chunk_bytes {
-        return vec![(0, total_len)];
-    }
-
-    let num_chunks: usize = total_len.div_ceil(max_chunk_bytes);
-    let base_size: usize = total_len / num_chunks;
-    let remainder: usize = total_len % num_chunks;
-
-    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(num_chunks);
-    let mut offset: usize = 0;
-
-    for idx in 0..num_chunks {
-        let extra: usize = if idx < remainder { 1 } else { 0 };
-        let chunk_len: usize = base_size + extra;
-        let end: usize = offset + chunk_len;
-        ranges.push((offset, end));
-        offset = end;
-    }
-
-    ranges
-}
+const MANAGED_FILE_DIRS: [&str; 3] = ["books", "covers", "notes"];
 
 pub fn compute_chunk_ranges_u64(
     total_len: u64,
@@ -83,8 +43,7 @@ pub fn compute_chunk_ranges_u64(
 
     for idx in 0..num_chunks {
         let extra: u64 = if idx < remainder { 1 } else { 0 };
-        let chunk_len: u64 = base_size + extra;
-        let end: u64 = offset + chunk_len;
+        let end: u64 = offset + base_size + extra;
         ranges.push((offset, end));
         offset = end;
     }
@@ -92,31 +51,16 @@ pub fn compute_chunk_ranges_u64(
     ranges
 }
 
-pub fn is_safe_library_rel_path(rel: &Path) -> bool {
-    let mut comps: std::path::Components<'_> = rel.components();
-
-    let first_name: &str = match comps.next() {
-        | Some(Component::Normal(part)) => match part.to_str() {
-            | Some(s) => s,
-            | None => return false,
-        },
-        | _ => return false,
-    };
-
-    if !ALLOWED_TOP_ENTRIES.contains(&first_name) {
-        return false;
+pub fn expected_prefix(kind: EntryKind) -> &'static str {
+    match kind {
+        | EntryKind::Meta => "meta",
+        | EntryKind::Note => "notes",
+        | EntryKind::Book => "books",
+        | EntryKind::Cover => "covers",
     }
-
-    for comp in comps {
-        if !matches!(comp, Component::Normal(_)) {
-            return false;
-        }
-    }
-
-    true
 }
 
-pub fn is_safe_state_rel_path(rel: &Path) -> bool {
+pub fn is_safe_entry_rel_path(kind: EntryKind, rel: &Path) -> bool {
     let mut comps: std::path::Components<'_> = rel.components();
 
     let first_name: &str = match comps.next() {
@@ -127,40 +71,24 @@ pub fn is_safe_state_rel_path(rel: &Path) -> bool {
         | _ => return false,
     };
 
-    if !ALLOWED_STATE_ENTRIES.contains(&first_name) {
-        return false;
-    }
-
-    for comp in comps {
-        if !matches!(comp, Component::Normal(_)) {
-            return false;
-        }
-    }
-
-    true
-}
-
-pub fn is_safe_object_rel_path(rel: &Path) -> bool {
-    let mut comps: std::path::Components<'_> = rel.components();
-
-    let first_name: &str = match comps.next() {
-        | Some(Component::Normal(part)) => match part.to_str() {
-            | Some(s) => s,
-            | None => return false,
-        },
-        | _ => return false,
-    };
-
-    if !ALLOWED_OBJECT_DIRS.contains(&first_name) {
+    if first_name != expected_prefix(kind) {
         return false;
     }
 
     let mut depth: usize = 0;
     for comp in comps {
-        if !matches!(comp, Component::Normal(_)) {
-            return false;
+        match comp {
+            | Component::Normal(part) => {
+                let Some(s) = part.to_str() else {
+                    return false;
+                };
+                if !is_safe_filename(s) {
+                    return false;
+                }
+                depth += 1;
+            },
+            | _ => return false,
         }
-        depth += 1;
     }
 
     depth >= 1
@@ -188,6 +116,60 @@ pub fn normalize_rel_path_string(rel: &Path) -> Result<String, SyncError> {
         }
     }
     Ok(parts.join("/"))
+}
+
+pub fn atomic_write_file(dest: &Path, bytes: &[u8]) -> Result<(), SyncError> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(
+            |e: std::io::Error| -> SyncError {
+                SyncError::Archive(format!(
+                    "Failed creating dir {}: {e}",
+                    parent.display()
+                ))
+            },
+        )?;
+    }
+
+    let file_name: &str = dest
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or("blob");
+    let tmp_path: PathBuf = dest.with_file_name(format!(
+        ".{file_name}.tmp.{}",
+        uuid::Uuid::new_v4()
+    ));
+
+    if let Err(e) = fs::write(&tmp_path, bytes) {
+        let _: Result<(), std::io::Error> = fs::remove_file(&tmp_path);
+        return Err(SyncError::Archive(format!(
+            "Failed writing {}: {e}",
+            dest.display()
+        )));
+    }
+
+    fs::rename(&tmp_path, dest).map_err(|e: std::io::Error| -> SyncError {
+        let _: Result<(), std::io::Error> = fs::remove_file(&tmp_path);
+        SyncError::Archive(format!(
+            "Failed committing {}: {e}",
+            dest.display()
+        ))
+    })
+}
+
+pub fn compress_bytes(plain: &[u8]) -> Result<Vec<u8>, SyncError> {
+    zstd::encode_all(Cursor::new(plain), ZSTD_LEVEL).map_err(
+        |e: std::io::Error| -> SyncError {
+            SyncError::Archive(format!("Failed zstd compression: {e}"))
+        },
+    )
+}
+
+pub fn decompress_bytes(encoded: &[u8]) -> Result<Vec<u8>, SyncError> {
+    zstd::decode_all(Cursor::new(encoded)).map_err(
+        |e: std::io::Error| -> SyncError {
+            SyncError::Archive(format!("Failed zstd decompression: {e}"))
+        },
+    )
 }
 
 fn collect_sorted_files(
@@ -236,13 +218,13 @@ fn collect_sorted_files(
     Ok(())
 }
 
-pub fn collect_object_files(
+pub fn collect_dir_files(
     data_dir: &Path,
+    kind: EntryKind,
 ) -> Result<Vec<(String, PathBuf, u64)>, SyncError> {
+    let subdir: &str = expected_prefix(kind);
     let mut raw_paths: Vec<PathBuf> = Vec::new();
-    for subdir in ALLOWED_OBJECT_DIRS {
-        collect_sorted_files(&data_dir.join(subdir), &mut raw_paths)?;
-    }
+    collect_sorted_files(&data_dir.join(subdir), &mut raw_paths)?;
 
     let mut out: Vec<(String, PathBuf, u64)> =
         Vec::with_capacity(raw_paths.len());
@@ -252,7 +234,7 @@ pub fn collect_object_files(
                 SyncError::Archive(format!("Path prefix error: {e}"))
             },
         )?;
-        if !is_safe_object_rel_path(rel_path) {
+        if !is_safe_entry_rel_path(kind, rel_path) {
             continue;
         }
         let meta: fs::Metadata = fs::metadata(&abs_path).map_err(
@@ -273,372 +255,120 @@ pub fn collect_object_files(
     Ok(out)
 }
 
-pub fn compute_state_fingerprint(
-    data_dir: &Path,
-    objects: &[IndexedObject],
-) -> Result<String, SyncError> {
-    let mut hasher: blake3::Hasher = blake3::Hasher::new();
-    let _: &mut blake3::Hasher = hasher.update(b"mwaune-state-fp-v2\0");
-
-    let metadata_file: PathBuf = data_dir.join("metadata.json");
-    if metadata_file.is_file() {
-        let bytes: Vec<u8> = fs::read(&metadata_file).map_err(
-            |e: std::io::Error| -> SyncError {
-                SyncError::Archive(format!("Failed reading metadata.json: {e}"))
-            },
-        )?;
-        let _: &mut blake3::Hasher = hasher.update(b"M\0");
-        let _: &mut blake3::Hasher =
-            hasher.update(&(bytes.len() as u64).to_le_bytes());
-        let _: &mut blake3::Hasher = hasher.update(&bytes);
-    } else {
-        let _: &mut blake3::Hasher = hasher.update(b"M0\0");
-    }
-
-    let mut note_files: Vec<PathBuf> = Vec::new();
-    collect_sorted_files(&data_dir.join("notes"), &mut note_files)?;
-    let _: &mut blake3::Hasher = hasher.update(b"N\0");
-    let _: &mut blake3::Hasher =
-        hasher.update(&(note_files.len() as u64).to_le_bytes());
-
-    for abs_path in note_files {
-        let rel_path: &Path = abs_path.strip_prefix(data_dir).map_err(
-            |e: std::path::StripPrefixError| -> SyncError {
-                SyncError::Archive(format!("Path prefix error: {e}"))
-            },
-        )?;
-        let rel_str: String = normalize_rel_path_string(rel_path)?;
-        let bytes: Vec<u8> =
-            fs::read(&abs_path).map_err(|e: std::io::Error| -> SyncError {
-                SyncError::Archive(format!(
-                    "Failed reading {}: {e}",
-                    abs_path.display()
-                ))
-            })?;
-        let _: &mut blake3::Hasher =
-            hasher.update(&(rel_str.len() as u64).to_le_bytes());
-        let _: &mut blake3::Hasher = hasher.update(rel_str.as_bytes());
-        let _: &mut blake3::Hasher =
-            hasher.update(&(bytes.len() as u64).to_le_bytes());
-        let _: &mut blake3::Hasher = hasher.update(&bytes);
-    }
-
-    let mut sorted_objs: Vec<&IndexedObject> = objects.iter().collect();
-    sorted_objs.sort_by(|a: &&IndexedObject, b: &&IndexedObject| {
-        a.rel_path.cmp(&b.rel_path)
+pub fn compute_tree_fingerprint(entries: &[VaultEntry]) -> String {
+    let mut sorted: Vec<&VaultEntry> = entries.iter().collect();
+    sorted.sort_by(|a: &&VaultEntry, b: &&VaultEntry| {
+        (a.kind, &a.rel_path).cmp(&(b.kind, &b.rel_path))
     });
 
-    let _: &mut blake3::Hasher = hasher.update(b"O\0");
+    let mut hasher: blake3::Hasher = blake3::Hasher::new();
+    let _: &mut blake3::Hasher = hasher.update(b"mwaune-tree-fp-v3\0");
     let _: &mut blake3::Hasher =
-        hasher.update(&(sorted_objs.len() as u64).to_le_bytes());
-    for obj in sorted_objs {
+        hasher.update(&(sorted.len() as u64).to_le_bytes());
+
+    for entry in sorted {
+        let tag: u8 = match entry.kind {
+            | EntryKind::Meta => b'M',
+            | EntryKind::Note => b'N',
+            | EntryKind::Book => b'B',
+            | EntryKind::Cover => b'C',
+        };
         let _: &mut blake3::Hasher =
-            hasher.update(&(obj.rel_path.len() as u64).to_le_bytes());
-        let _: &mut blake3::Hasher = hasher.update(obj.rel_path.as_bytes());
+            hasher.update(&[tag, u8::from(entry.compressed)]);
         let _: &mut blake3::Hasher =
-            hasher.update(&(obj.object_id.len() as u64).to_le_bytes());
-        let _: &mut blake3::Hasher = hasher.update(obj.object_id.as_bytes());
+            hasher.update(&(entry.rel_path.len() as u64).to_le_bytes());
+        let _: &mut blake3::Hasher = hasher.update(entry.rel_path.as_bytes());
         let _: &mut blake3::Hasher =
-            hasher.update(&obj.plain_size.to_le_bytes());
+            hasher.update(&(entry.object_id.len() as u64).to_le_bytes());
+        let _: &mut blake3::Hasher = hasher.update(entry.object_id.as_bytes());
+        let _: &mut blake3::Hasher =
+            hasher.update(&entry.plain_size.to_le_bytes());
     }
 
-    Ok(hasher.finalize().to_hex().to_string())
+    hasher.finalize().to_hex().to_string()
 }
 
-pub fn pack_state_tar_zstd(
-    data_dir: &Path,
-    state_index: &VaultStateIndex,
-) -> Result<Vec<u8>, SyncError> {
-    let index_bytes: Vec<u8> = serde_json::to_vec_pretty(state_index).map_err(
-        |e: serde_json::Error| -> SyncError {
-            SyncError::InvalidManifest(format!(
-                "Failed serializing state index: {e}"
-            ))
-        },
-    )?;
-
-    let mut files: Vec<PathBuf> = Vec::new();
-    let metadata_file: PathBuf = data_dir.join("metadata.json");
-    if metadata_file.is_file() {
-        files.push(metadata_file);
+fn chunk_filename(
+    object_id: &str,
+    idx: usize,
+    chunk_count: usize,
+    encrypted: bool,
+) -> String {
+    let ext: &str = if encrypted { "enc" } else { "obj" };
+    if chunk_count == 1 {
+        format!("{object_id}.{ext}")
+    } else {
+        format!("{object_id}.part{:03}.{ext}", idx + 1)
     }
-    collect_sorted_files(&data_dir.join("notes"), &mut files)?;
-
-    let encoder: ZstdEncoder<'_, Vec<u8>> =
-        ZstdEncoder::new(Vec::new(), ZSTD_LEVEL).map_err(
-            |e: std::io::Error| -> SyncError {
-                SyncError::Archive(format!("Failed initializing zstd: {e}"))
-            },
-        )?;
-
-    let mut tar_builder: Builder<ZstdEncoder<'_, Vec<u8>>> =
-        Builder::new(encoder);
-
-    let mut header: Header = Header::new_gnu();
-    header.set_size(index_bytes.len() as u64);
-    header.set_mode(0o644);
-    header.set_cksum();
-    tar_builder
-        .append_data(
-            &mut header,
-            STATE_INDEX_FILENAME,
-            Cursor::new(&index_bytes),
-        )
-        .map_err(|e: std::io::Error| -> SyncError {
-            SyncError::Archive(format!("Failed archiving state index: {e}"))
-        })?;
-
-    for abs_path in files {
-        let rel_path: &Path = abs_path.strip_prefix(data_dir).map_err(
-            |e: std::path::StripPrefixError| -> SyncError {
-                SyncError::Archive(format!("Path prefix error: {e}"))
-            },
-        )?;
-
-        if !is_safe_state_rel_path(rel_path) {
-            continue;
-        }
-
-        let mut file: File = File::open(&abs_path).map_err(
-            |e: std::io::Error| -> SyncError {
-                SyncError::Archive(format!(
-                    "Failed opening {}: {e}",
-                    abs_path.display()
-                ))
-            },
-        )?;
-
-        tar_builder.append_file(rel_path, &mut file).map_err(
-            |e: std::io::Error| -> SyncError {
-                SyncError::Archive(format!(
-                    "Failed archiving {}: {e}",
-                    rel_path.display()
-                ))
-            },
-        )?;
-    }
-
-    let encoder_finished: ZstdEncoder<'_, Vec<u8>> =
-        tar_builder
-            .into_inner()
-            .map_err(|e: std::io::Error| -> SyncError {
-                SyncError::Archive(format!("Failed finishing state tar: {e}"))
-            })?;
-
-    encoder_finished
-        .finish()
-        .map_err(|e: std::io::Error| -> SyncError {
-            SyncError::Archive(format!("Failed finishing state zstd: {e}"))
-        })
 }
 
-pub fn read_state_index_from_tar_zstd(
-    archive_bytes: &[u8],
-) -> Result<VaultStateIndex, SyncError> {
-    let cursor: Cursor<&[u8]> = Cursor::new(archive_bytes);
-    let decoder: ZstdDecoder<'_, std::io::BufReader<Cursor<&[u8]>>> =
-        ZstdDecoder::new(cursor).map_err(|e: std::io::Error| -> SyncError {
-            SyncError::Archive(format!("Failed opening state zstd stream: {e}"))
-        })?;
+pub fn write_bytes_chunks(
+    plain_bytes: &[u8],
+    object_id: &str,
+    compress: bool,
+    repo_dir: &Path,
+    enc_key: Option<&[u8; KEY_LEN]>,
+) -> Result<Vec<ChunkEntry>, SyncError> {
+    let payload: Vec<u8> = if compress {
+        compress_bytes(plain_bytes)?
+    } else {
+        plain_bytes.to_vec()
+    };
 
-    let mut archive: Archive<
-        ZstdDecoder<'_, std::io::BufReader<Cursor<&[u8]>>>,
-    > = Archive::new(decoder);
+    let encrypted: bool = enc_key.is_some();
+    let max_plain: u64 = if encrypted {
+        MAX_ENCRYPTED_CHUNK_PLAIN as u64
+    } else {
+        MAX_CHUNK_BYTES as u64
+    };
+    let ranges: Vec<(u64, u64)> =
+        compute_chunk_ranges_u64(payload.len() as u64, max_plain);
+    let chunk_count: usize = ranges.len();
 
-    let entries: tar::Entries<
-        '_,
-        ZstdDecoder<'_, std::io::BufReader<Cursor<&[u8]>>>,
-    > = archive
-        .entries()
-        .map_err(|e: std::io::Error| -> SyncError {
-            SyncError::Archive(format!("Failed reading state tar entries: {e}"))
-        })?;
+    let mut entries: Vec<ChunkEntry> = Vec::with_capacity(chunk_count);
 
-    for entry_res in entries {
-        let mut entry: tar::Entry<
-            '_,
-            ZstdDecoder<'_, std::io::BufReader<Cursor<&[u8]>>>,
-        > = entry_res.map_err(|e: std::io::Error| -> SyncError {
-            SyncError::Archive(format!("Corrupt state tar entry: {e}"))
-        })?;
+    for (idx, (start, end)) in ranges.into_iter().enumerate() {
+        let slice: &[u8] = &payload[start as usize..end as usize];
+        let stored_bytes: Vec<u8> = match enc_key {
+            | Some(key) => {
+                let aad: Vec<u8> =
+                    object_chunk_aad(object_id, idx, chunk_count);
+                seal_blob(slice, key, &aad)?
+            },
+            | None => slice.to_vec(),
+        };
 
-        let rel_path: PathBuf = entry
-            .path()
-            .map_err(|e: std::io::Error| -> SyncError {
-                SyncError::Archive(format!("Invalid state tar path: {e}"))
-            })?
-            .into_owned();
+        let filename: String =
+            chunk_filename(object_id, idx, chunk_count, encrypted);
+        let dest: PathBuf = object_chunk_path(repo_dir, object_id, &filename)?;
+        atomic_write_file(&dest, &stored_bytes)?;
 
-        if rel_path == Path::new(STATE_INDEX_FILENAME) {
-            let mut raw: String = String::new();
-            let _: usize = entry.read_to_string(&mut raw).map_err(
-                |e: std::io::Error| -> SyncError {
-                    SyncError::InvalidManifest(format!(
-                        "Failed reading {STATE_INDEX_FILENAME}: {e}"
-                    ))
-                },
-            )?;
-            return serde_json::from_str(&raw).map_err(
-                |e: serde_json::Error| -> SyncError {
-                    SyncError::InvalidManifest(format!(
-                        "Malformed {STATE_INDEX_FILENAME}: {e}"
-                    ))
-                },
-            );
-        }
+        entries.push(ChunkEntry {
+            filename,
+            size_bytes: stored_bytes.len(),
+            blake3: blake3::hash(&stored_bytes).to_hex().to_string(),
+        });
     }
 
-    Err(SyncError::InvalidManifest(format!(
-        "State archive missing {STATE_INDEX_FILENAME}"
-    )))
+    Ok(entries)
 }
 
-pub fn unpack_state_tar_zstd(
-    archive_bytes: &[u8],
-    staging_dir: &Path,
-) -> Result<VaultStateIndex, SyncError> {
-    let cursor: Cursor<&[u8]> = Cursor::new(archive_bytes);
-    let decoder: ZstdDecoder<'_, std::io::BufReader<Cursor<&[u8]>>> =
-        ZstdDecoder::new(cursor).map_err(|e: std::io::Error| -> SyncError {
-            SyncError::Archive(format!("Failed opening state zstd stream: {e}"))
-        })?;
-
-    let mut archive: Archive<
-        ZstdDecoder<'_, std::io::BufReader<Cursor<&[u8]>>>,
-    > = Archive::new(decoder);
-
-    let entries: tar::Entries<
-        '_,
-        ZstdDecoder<'_, std::io::BufReader<Cursor<&[u8]>>>,
-    > = archive
-        .entries()
-        .map_err(|e: std::io::Error| -> SyncError {
-            SyncError::Archive(format!("Failed reading state tar entries: {e}"))
-        })?;
-
-    for entry_res in entries {
-        let mut entry: tar::Entry<
-            '_,
-            ZstdDecoder<'_, std::io::BufReader<Cursor<&[u8]>>>,
-        > = entry_res.map_err(|e: std::io::Error| -> SyncError {
-            SyncError::Archive(format!("Corrupt state tar entry: {e}"))
-        })?;
-
-        let entry_type: EntryType = entry.header().entry_type();
-        if !entry_type.is_file() && !entry_type.is_dir() {
-            return Err(SyncError::Archive(
-                "Refusing to extract non-regular entry from state archive"
-                    .to_string(),
-            ));
-        }
-
-        let rel_path: PathBuf = entry
-            .path()
-            .map_err(|e: std::io::Error| -> SyncError {
-                SyncError::Archive(format!("Invalid state tar path: {e}"))
-            })?
-            .into_owned();
-
-        if !is_safe_state_rel_path(&rel_path) {
-            return Err(SyncError::Archive(format!(
-                "Refusing disallowed state archive path: {}",
-                rel_path.display()
-            )));
-        }
-
-        let dest_path: PathBuf = staging_dir.join(&rel_path);
-        if entry_type.is_dir() {
-            fs::create_dir_all(&dest_path).map_err(
-                |e: std::io::Error| -> SyncError {
-                    SyncError::Archive(format!(
-                        "Failed creating dir {}: {e}",
-                        dest_path.display()
-                    ))
-                },
-            )?;
-        } else {
-            if let Some(parent) = dest_path.parent() {
-                fs::create_dir_all(parent).map_err(
-                    |e: std::io::Error| -> SyncError {
-                        SyncError::Archive(format!(
-                            "Failed creating parent {}: {e}",
-                            parent.display()
-                        ))
-                    },
-                )?;
-            }
-
-            let mut out_file: File = File::create(&dest_path).map_err(
-                |e: std::io::Error| -> SyncError {
-                    SyncError::Archive(format!(
-                        "Failed creating {}: {e}",
-                        dest_path.display()
-                    ))
-                },
-            )?;
-
-            let mut buf: Vec<u8> = Vec::new();
-            let _: usize = entry.read_to_end(&mut buf).map_err(
-                |e: std::io::Error| -> SyncError {
-                    SyncError::Archive(format!(
-                        "Failed reading archived {}: {e}",
-                        rel_path.display()
-                    ))
-                },
-            )?;
-
-            out_file.write_all(&buf).map_err(
-                |e: std::io::Error| -> SyncError {
-                    SyncError::Archive(format!(
-                        "Failed writing {}: {e}",
-                        dest_path.display()
-                    ))
-                },
-            )?;
-        }
-    }
-
-    let index_path: PathBuf = staging_dir.join(STATE_INDEX_FILENAME);
-    let raw: String = fs::read_to_string(&index_path).map_err(
-        |e: std::io::Error| -> SyncError {
-            SyncError::InvalidManifest(format!(
-                "Missing {STATE_INDEX_FILENAME} in state archive: {e}"
-            ))
-        },
-    )?;
-
-    serde_json::from_str(&raw).map_err(|e: serde_json::Error| -> SyncError {
-        SyncError::InvalidManifest(format!(
-            "Malformed {STATE_INDEX_FILENAME}: {e}"
-        ))
-    })
-}
-
-pub fn write_object_chunks(
+pub fn write_file_chunks(
     src_file: &Path,
     object_id: &str,
     plain_size: u64,
-    dest_objects_dir: &Path,
+    repo_dir: &Path,
     enc_key: Option<&[u8; KEY_LEN]>,
 ) -> Result<Vec<ChunkEntry>, SyncError> {
-    fs::create_dir_all(dest_objects_dir).map_err(
-        |e: std::io::Error| -> SyncError {
-            SyncError::Archive(format!(
-                "Failed creating objects dir {}: {e}",
-                dest_objects_dir.display()
-            ))
-        },
-    )?;
-
-    let max_plain: u64 = if enc_key.is_some() {
-        MAX_OBJECT_PLAINTEXT_CHUNK as u64
+    let encrypted: bool = enc_key.is_some();
+    let max_plain: u64 = if encrypted {
+        MAX_ENCRYPTED_CHUNK_PLAIN as u64
     } else {
         MAX_CHUNK_BYTES as u64
     };
     let ranges: Vec<(u64, u64)> =
         compute_chunk_ranges_u64(plain_size, max_plain);
     let chunk_count: usize = ranges.len();
-    let ext: &str = if enc_key.is_some() { "enc" } else { "bin" };
 
     let mut file: File =
         File::open(src_file).map_err(|e: std::io::Error| -> SyncError {
@@ -674,45 +404,112 @@ pub fn write_object_chunks(
             | None => plain_buf,
         };
 
-        let filename: String = if chunk_count == 1 {
-            format!("{object_id}.{ext}")
-        } else {
-            format!("{object_id}.part{:03}.{ext}", idx + 1)
-        };
-
-        let chunk_hash: String =
-            blake3::hash(&stored_bytes).to_hex().to_string();
-        let size_bytes: usize = stored_bytes.len();
-
-        fs::write(dest_objects_dir.join(&filename), &stored_bytes).map_err(
-            |e: std::io::Error| -> SyncError {
-                SyncError::Archive(format!(
-                    "Failed writing object chunk {filename}: {e}"
-                ))
-            },
-        )?;
+        let filename: String =
+            chunk_filename(object_id, idx, chunk_count, encrypted);
+        let dest: PathBuf = object_chunk_path(repo_dir, object_id, &filename)?;
+        atomic_write_file(&dest, &stored_bytes)?;
 
         entries.push(ChunkEntry {
             filename,
-            size_bytes,
-            blake3: chunk_hash,
+            size_bytes: stored_bytes.len(),
+            blake3: blake3::hash(&stored_bytes).to_hex().to_string(),
         });
     }
 
     Ok(entries)
 }
 
-pub fn materialize_object_from_chunks(
-    obj: &IndexedObject,
-    repo_objects_dir: &Path,
+pub fn read_entry_bytes(
+    entry: &VaultEntry,
+    repo_dir: &Path,
+    enc_key: Option<&[u8; KEY_LEN]>,
+    obj_id_key: Option<&[u8; KEY_LEN]>,
+) -> Result<(Vec<u8>, usize), SyncError> {
+    if entry.chunks.is_empty() {
+        return Err(SyncError::InvalidManifest(format!(
+            "Object {} has no chunks",
+            entry.rel_path
+        )));
+    }
+
+    let chunk_count: usize = entry.chunks.len();
+    let mut assembled: Vec<u8> = Vec::new();
+    let mut stored_read: usize = 0;
+
+    for (idx, chunk) in entry.chunks.iter().enumerate() {
+        let path: PathBuf =
+            object_chunk_path(repo_dir, &entry.object_id, &chunk.filename)?;
+        let raw: Vec<u8> =
+            fs::read(&path).map_err(|e: std::io::Error| -> SyncError {
+                SyncError::Git(format!(
+                    "Missing object chunk {}: {e}",
+                    chunk.filename
+                ))
+            })?;
+
+        verify_blob_checksum(
+            &raw,
+            chunk.size_bytes,
+            &chunk.blake3,
+            &format!("Object chunk {}", chunk.filename),
+        )?;
+        stored_read += raw.len();
+
+        let decrypted: Vec<u8> = match enc_key {
+            | Some(key) => {
+                let aad: Vec<u8> =
+                    object_chunk_aad(&entry.object_id, idx, chunk_count);
+                open_blob(&raw, key, &aad)?
+            },
+            | None => raw,
+        };
+        assembled.extend_from_slice(&decrypted);
+    }
+
+    let plain: Vec<u8> = if entry.compressed {
+        decompress_bytes(&assembled)?
+    } else {
+        assembled
+    };
+
+    if plain.len() as u64 != entry.plain_size {
+        return Err(SyncError::IntegrityFailure(format!(
+            "Reconstructed {} size mismatch: expected {}, got {}",
+            entry.rel_path,
+            entry.plain_size,
+            plain.len()
+        )));
+    }
+
+    let actual_id: String = hash_bytes_object_id(&plain, obj_id_key);
+    if actual_id != entry.object_id {
+        return Err(SyncError::IntegrityFailure(format!(
+            "Reconstructed {} object ID mismatch",
+            entry.rel_path
+        )));
+    }
+
+    Ok((plain, stored_read))
+}
+
+pub fn materialize_entry_to_file(
+    entry: &VaultEntry,
+    repo_dir: &Path,
     dest_file: &Path,
     enc_key: Option<&[u8; KEY_LEN]>,
     obj_id_key: Option<&[u8; KEY_LEN]>,
 ) -> Result<usize, SyncError> {
-    if obj.chunks.is_empty() {
+    if entry.compressed {
+        let (plain, stored_read): (Vec<u8>, usize) =
+            read_entry_bytes(entry, repo_dir, enc_key, obj_id_key)?;
+        atomic_write_file(dest_file, &plain)?;
+        return Ok(stored_read);
+    }
+
+    if entry.chunks.is_empty() {
         return Err(SyncError::InvalidManifest(format!(
             "Object {} has no chunks",
-            obj.rel_path
+            entry.rel_path
         )));
     }
 
@@ -740,20 +537,15 @@ pub fn materialize_object_from_chunks(
         | None => blake3::Hasher::new(),
     };
 
-    let chunk_count: usize = obj.chunks.len();
-    let mut total_plain_written: u64 = 0;
-    let mut total_stored_bytes: usize = 0;
+    let chunk_count: usize = entry.chunks.len();
+    let mut total_plain: u64 = 0;
+    let mut stored_read: usize = 0;
 
-    for (idx, chunk) in obj.chunks.iter().enumerate() {
-        if !is_safe_chunk_filename(&chunk.filename) {
-            return Err(SyncError::InvalidManifest(format!(
-                "Unsafe chunk filename: {}",
-                chunk.filename
-            )));
-        }
-
-        let raw: Vec<u8> = fs::read(repo_objects_dir.join(&chunk.filename))
-            .map_err(|e: std::io::Error| -> SyncError {
+    for (idx, chunk) in entry.chunks.iter().enumerate() {
+        let path: PathBuf =
+            object_chunk_path(repo_dir, &entry.object_id, &chunk.filename)?;
+        let raw: Vec<u8> =
+            fs::read(&path).map_err(|e: std::io::Error| -> SyncError {
                 SyncError::Git(format!(
                     "Missing object chunk {}: {e}",
                     chunk.filename
@@ -766,19 +558,19 @@ pub fn materialize_object_from_chunks(
             &chunk.blake3,
             &format!("Object chunk {}", chunk.filename),
         )?;
-        total_stored_bytes += raw.len();
+        stored_read += raw.len();
 
         let plain_chunk: Vec<u8> = match enc_key {
             | Some(key) => {
                 let aad: Vec<u8> =
-                    object_chunk_aad(&obj.object_id, idx, chunk_count);
+                    object_chunk_aad(&entry.object_id, idx, chunk_count);
                 open_blob(&raw, key, &aad)?
             },
             | None => raw,
         };
 
         let _: &mut blake3::Hasher = plain_hasher.update(&plain_chunk);
-        total_plain_written += plain_chunk.len() as u64;
+        total_plain += plain_chunk.len() as u64;
 
         out_file.write_all(&plain_chunk).map_err(
             |e: std::io::Error| -> SyncError {
@@ -797,34 +589,34 @@ pub fn materialize_object_from_chunks(
         ))
     })?;
 
-    if total_plain_written != obj.plain_size {
+    if total_plain != entry.plain_size {
         return Err(SyncError::IntegrityFailure(format!(
-            "Reconstructed {} size mismatch: expected {}, got {total_plain_written}",
-            obj.rel_path, obj.plain_size
+            "Reconstructed {} size mismatch: expected {}, got {total_plain}",
+            entry.rel_path, entry.plain_size
         )));
     }
 
     let actual_id: String = plain_hasher.finalize().to_hex().to_string();
-    if actual_id != obj.object_id {
+    if actual_id != entry.object_id {
         return Err(SyncError::IntegrityFailure(format!(
             "Reconstructed {} object ID mismatch",
-            obj.rel_path
+            entry.rel_path
         )));
     }
 
-    Ok(total_stored_bytes)
+    Ok(stored_read)
 }
 
-pub fn commit_v2_staging(
+pub fn commit_pull_staging(
     staging_dir: &Path,
     data_dir: &Path,
-    desired_object_paths: &HashSet<String>,
+    desired_file_paths: &HashSet<String>,
     materialized_rel_paths: &[String],
 ) -> Result<(), SyncError> {
-    let objects_out: PathBuf = staging_dir.join("objects-out");
+    let files_root: PathBuf = staging_dir.join("files");
 
     for rel in materialized_rel_paths {
-        let src: PathBuf = objects_out.join(rel);
+        let src: PathBuf = files_root.join(rel);
         let dst: PathBuf = data_dir.join(rel);
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent).map_err(
@@ -837,44 +629,29 @@ pub fn commit_v2_staging(
             )?;
         }
         fs::rename(&src, &dst).map_err(|e: std::io::Error| -> SyncError {
-            SyncError::Archive(format!(
-                "Failed moving staged object {rel}: {e}"
-            ))
+            SyncError::Archive(format!("Failed moving staged {rel}: {e}"))
         })?;
     }
 
-    let existing_local: Vec<(String, PathBuf, u64)> =
-        collect_object_files(data_dir)?;
-    for (rel, abs_path, _) in existing_local {
-        if !desired_object_paths.contains(&rel) {
-            fs::remove_file(&abs_path).map_err(
-                |e: std::io::Error| -> SyncError {
-                    SyncError::Archive(format!(
-                        "Failed removing stale {rel}: {e}"
-                    ))
-                },
-            )?;
+    for subdir in MANAGED_FILE_DIRS {
+        let kind: EntryKind = match subdir {
+            | "books" => EntryKind::Book,
+            | "covers" => EntryKind::Cover,
+            | _ => EntryKind::Note,
+        };
+        let existing: Vec<(String, PathBuf, u64)> =
+            collect_dir_files(data_dir, kind)?;
+        for (rel, abs_path, _) in existing {
+            if !desired_file_paths.contains(&rel) {
+                fs::remove_file(&abs_path).map_err(
+                    |e: std::io::Error| -> SyncError {
+                        SyncError::Archive(format!(
+                            "Failed removing stale {rel}: {e}"
+                        ))
+                    },
+                )?;
+            }
         }
-    }
-
-    let target_notes: PathBuf = data_dir.join("notes");
-    let staged_notes: PathBuf = staging_dir.join("notes");
-    if target_notes.exists() {
-        fs::remove_dir_all(&target_notes).map_err(
-            |e: std::io::Error| -> SyncError {
-                SyncError::Archive(format!(
-                    "Failed replacing {}: {e}",
-                    target_notes.display()
-                ))
-            },
-        )?;
-    }
-    if staged_notes.exists() {
-        fs::rename(&staged_notes, &target_notes).map_err(
-            |e: std::io::Error| -> SyncError {
-                SyncError::Archive(format!("Failed moving staged notes: {e}"))
-            },
-        )?;
     }
 
     let staged_meta: PathBuf = staging_dir.join("metadata.json");
@@ -883,7 +660,7 @@ pub fn commit_v2_staging(
         fs::rename(&staged_meta, &target_meta).map_err(
             |e: std::io::Error| -> SyncError {
                 SyncError::Archive(format!(
-                    "Failed moving staged metadata.json: {e}"
+                    "Failed committing metadata.json: {e}"
                 ))
             },
         )?;
@@ -891,294 +668,4 @@ pub fn commit_v2_staging(
 
     let _: Result<(), std::io::Error> = fs::remove_dir_all(staging_dir);
     Ok(())
-}
-
-// ---------- V1 & plain-dir pull helpers ----------
-
-pub fn unpack_library_tar_zstd(
-    archive_bytes: &[u8],
-    data_dir: &Path,
-) -> Result<(), SyncError> {
-    fs::create_dir_all(data_dir).map_err(|e: std::io::Error| -> SyncError {
-        SyncError::Archive(format!(
-            "Failed creating library dir {}: {e}",
-            data_dir.display()
-        ))
-    })?;
-
-    let staging_name: String =
-        format!(".mwaune-unpack-{}", uuid::Uuid::new_v4());
-    let staging_dir: PathBuf = data_dir.join(staging_name);
-    fs::create_dir_all(&staging_dir).map_err(
-        |e: std::io::Error| -> SyncError {
-            SyncError::Archive(format!("Failed creating staging dir: {e}"))
-        },
-    )?;
-
-    let unpack_result: Result<(), SyncError> =
-        extract_into_staging(archive_bytes, &staging_dir);
-
-    if let Err(err) = unpack_result {
-        let _: Result<(), std::io::Error> = fs::remove_dir_all(&staging_dir);
-        return Err(err);
-    }
-
-    let managed_dirs: [&str; 3] = ["books", "covers", "notes"];
-    for subdir in managed_dirs {
-        let target: PathBuf = data_dir.join(subdir);
-        let staged: PathBuf = staging_dir.join(subdir);
-
-        if target.exists() {
-            fs::remove_dir_all(&target).map_err(
-                |e: std::io::Error| -> SyncError {
-                    SyncError::Archive(format!(
-                        "Failed replacing {}: {e}",
-                        target.display()
-                    ))
-                },
-            )?;
-        }
-
-        if staged.exists() {
-            fs::rename(&staged, &target).map_err(
-                |e: std::io::Error| -> SyncError {
-                    SyncError::Archive(format!(
-                        "Failed moving staged {subdir}: {e}"
-                    ))
-                },
-            )?;
-        }
-    }
-
-    let staged_meta: PathBuf = staging_dir.join("metadata.json");
-    let target_meta: PathBuf = data_dir.join("metadata.json");
-    if staged_meta.is_file() {
-        fs::rename(&staged_meta, &target_meta).map_err(
-            |e: std::io::Error| -> SyncError {
-                SyncError::Archive(format!(
-                    "Failed moving staged metadata.json: {e}"
-                ))
-            },
-        )?;
-    }
-
-    let _: Result<(), std::io::Error> = fs::remove_dir_all(&staging_dir);
-    Ok(())
-}
-
-fn extract_into_staging(
-    archive_bytes: &[u8],
-    staging_dir: &Path,
-) -> Result<(), SyncError> {
-    let cursor: Cursor<&[u8]> = Cursor::new(archive_bytes);
-    let decoder: ZstdDecoder<'_, std::io::BufReader<Cursor<&[u8]>>> =
-        ZstdDecoder::new(cursor).map_err(|e: std::io::Error| -> SyncError {
-            SyncError::Archive(format!("Failed opening zstd stream: {e}"))
-        })?;
-
-    let mut archive: Archive<
-        ZstdDecoder<'_, std::io::BufReader<Cursor<&[u8]>>>,
-    > = Archive::new(decoder);
-
-    let entries: tar::Entries<
-        '_,
-        ZstdDecoder<'_, std::io::BufReader<Cursor<&[u8]>>>,
-    > = archive
-        .entries()
-        .map_err(|e: std::io::Error| -> SyncError {
-            SyncError::Archive(format!("Failed reading tar entries: {e}"))
-        })?;
-
-    for entry_res in entries {
-        let mut entry: tar::Entry<
-            '_,
-            ZstdDecoder<'_, std::io::BufReader<Cursor<&[u8]>>>,
-        > = entry_res.map_err(|e: std::io::Error| -> SyncError {
-            SyncError::Archive(format!("Corrupt tar entry: {e}"))
-        })?;
-
-        let entry_type: EntryType = entry.header().entry_type();
-        if !entry_type.is_file() && !entry_type.is_dir() {
-            return Err(SyncError::Archive(
-                "Refusing to extract non-regular entry (symlink/special file)"
-                    .to_string(),
-            ));
-        }
-
-        let rel_path: PathBuf = entry
-            .path()
-            .map_err(|e: std::io::Error| -> SyncError {
-                SyncError::Archive(format!("Invalid tar path: {e}"))
-            })?
-            .into_owned();
-
-        if !is_safe_library_rel_path(&rel_path) {
-            return Err(SyncError::Archive(format!(
-                "Refusing unsafe or disallowed archive path: {}",
-                rel_path.display()
-            )));
-        }
-
-        let dest_path: PathBuf = staging_dir.join(&rel_path);
-        if entry_type.is_dir() {
-            fs::create_dir_all(&dest_path).map_err(
-                |e: std::io::Error| -> SyncError {
-                    SyncError::Archive(format!(
-                        "Failed creating dir {}: {e}",
-                        dest_path.display()
-                    ))
-                },
-            )?;
-        } else {
-            if let Some(parent) = dest_path.parent() {
-                fs::create_dir_all(parent).map_err(
-                    |e: std::io::Error| -> SyncError {
-                        SyncError::Archive(format!(
-                            "Failed creating parent {}: {e}",
-                            parent.display()
-                        ))
-                    },
-                )?;
-            }
-
-            let mut out_file: File = File::create(&dest_path).map_err(
-                |e: std::io::Error| -> SyncError {
-                    SyncError::Archive(format!(
-                        "Failed creating {}: {e}",
-                        dest_path.display()
-                    ))
-                },
-            )?;
-
-            let mut buf: Vec<u8> = Vec::new();
-            let _: usize = entry.read_to_end(&mut buf).map_err(
-                |e: std::io::Error| -> SyncError {
-                    SyncError::Archive(format!(
-                        "Failed reading archived {}: {e}",
-                        rel_path.display()
-                    ))
-                },
-            )?;
-
-            out_file.write_all(&buf).map_err(
-                |e: std::io::Error| -> SyncError {
-                    SyncError::Archive(format!(
-                        "Failed writing {}: {e}",
-                        dest_path.display()
-                    ))
-                },
-            )?;
-        }
-    }
-
-    Ok(())
-}
-
-pub fn copy_plain_library_dir(
-    source_dir: &Path,
-    data_dir: &Path,
-) -> Result<usize, SyncError> {
-    fs::create_dir_all(data_dir).map_err(|e: std::io::Error| -> SyncError {
-        SyncError::Archive(format!(
-            "Failed creating library dir {}: {e}",
-            data_dir.display()
-        ))
-    })?;
-
-    let mut files: Vec<PathBuf> = Vec::new();
-    let meta_file: PathBuf = source_dir.join("metadata.json");
-    if meta_file.is_file() {
-        files.push(meta_file);
-    }
-
-    let managed_dirs: [&str; 3] = ["books", "covers", "notes"];
-    for subdir in managed_dirs {
-        collect_sorted_files(&source_dir.join(subdir), &mut files)?;
-    }
-
-    let staging_name: String =
-        format!(".mwaune-unpack-{}", uuid::Uuid::new_v4());
-    let staging_dir: PathBuf = data_dir.join(staging_name);
-    fs::create_dir_all(&staging_dir).map_err(
-        |e: std::io::Error| -> SyncError {
-            SyncError::Archive(format!("Failed creating staging dir: {e}"))
-        },
-    )?;
-
-    let mut total_bytes: usize = 0;
-    for abs_path in files {
-        let rel_path: &Path = abs_path.strip_prefix(source_dir).map_err(
-            |e: std::path::StripPrefixError| -> SyncError {
-                SyncError::Archive(format!("Path prefix error: {e}"))
-            },
-        )?;
-        if !is_safe_library_rel_path(rel_path) {
-            continue;
-        }
-        let dest_path: PathBuf = staging_dir.join(rel_path);
-        if let Some(parent) = dest_path.parent() {
-            if let Err(e) = fs::create_dir_all(parent) {
-                let _: Result<(), std::io::Error> =
-                    fs::remove_dir_all(&staging_dir);
-                return Err(SyncError::Archive(format!(
-                    "Failed creating parent {}: {e}",
-                    parent.display()
-                )));
-            }
-        }
-        match fs::copy(&abs_path, &dest_path) {
-            | Ok(copied) => {
-                total_bytes += copied as usize;
-            },
-            | Err(e) => {
-                let _: Result<(), std::io::Error> =
-                    fs::remove_dir_all(&staging_dir);
-                return Err(SyncError::Archive(format!(
-                    "Failed copying {}: {e}",
-                    rel_path.display()
-                )));
-            },
-        }
-    }
-
-    for subdir in managed_dirs {
-        let target: PathBuf = data_dir.join(subdir);
-        let staged: PathBuf = staging_dir.join(subdir);
-
-        if target.exists() {
-            fs::remove_dir_all(&target).map_err(
-                |e: std::io::Error| -> SyncError {
-                    SyncError::Archive(format!(
-                        "Failed replacing {}: {e}",
-                        target.display()
-                    ))
-                },
-            )?;
-        }
-
-        if staged.exists() {
-            fs::rename(&staged, &target).map_err(
-                |e: std::io::Error| -> SyncError {
-                    SyncError::Archive(format!(
-                        "Failed moving staged {subdir}: {e}"
-                    ))
-                },
-            )?;
-        }
-    }
-
-    let staged_meta: PathBuf = staging_dir.join("metadata.json");
-    let target_meta: PathBuf = data_dir.join("metadata.json");
-    if staged_meta.is_file() {
-        fs::rename(&staged_meta, &target_meta).map_err(
-            |e: std::io::Error| -> SyncError {
-                SyncError::Archive(format!(
-                    "Failed moving staged metadata.json: {e}"
-                ))
-            },
-        )?;
-    }
-
-    let _: Result<(), std::io::Error> = fs::remove_dir_all(&staging_dir);
-    Ok(total_bytes)
 }

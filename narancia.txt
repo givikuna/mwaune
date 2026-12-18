@@ -1,0 +1,149 @@
+mwaune/
+├── .envrc
+├── .gitattributes
+├── .gitignore
+├── .prettierrc
+├── .version
+├── .vscode/
+│   ├── extensions.json
+│   ├── settings.json
+│   └── tasks.json
+├── aigest.json
+├── Architecture.md
+├── Cargo.lock
+├── Cargo.toml
+├── cli/
+│   ├── .clj-kondo/
+│   │   └── config.edn
+│   ├── bb.edn
+│   ├── src/
+│   │   ├── .keep
+│   │   └── mwaune/
+│   │       ├── cli.clj
+│   │       ├── format.clj
+│   │       └── library.clj
+│   └── test/
+│       ├── .keep
+│       └── mwaune/
+│           ├── cli_test.clj
+│           └── library_test.clj
+├── docs/
+│   ├── dev/
+│   │   └── .keep
+│   ├── libraries.md
+│   ├── local.md
+│   ├── options.md
+│   └── sync.md
+├── eslint.config.js
+├── flake.lock
+├── flake.nix
+├── global.d.ts
+├── index.html
+├── LICENSE
+├── nix/
+│   ├── hm-module.nix
+│   ├── nixos-module.nix
+│   ├── options.nix
+│   └── scripts/
+│       ├── cli.nu
+│       ├── dev-shell-hook.nu
+│       ├── frontend.nu
+│       ├── hm.nu
+│       ├── mwaune.nu
+│       └── wrapper.nu
+├── package-lock.json
+├── package.json
+├── README.md
+├── ROADMAP.md
+├── rustfmt.toml
+├── scripts/
+│   ├── check.nu
+│   ├── cli-test.rb
+│   ├── dev.nu
+│   └── package-lock-hash.sh
+├── src/
+│   ├── App.svelte
+│   ├── components/
+│   │   ├── AddBookModal.svelte
+│   │   ├── AuthorListInput.svelte
+│   │   ├── BookCard.svelte
+│   │   ├── CitationModal.svelte
+│   │   ├── EditBookModal.svelte
+│   │   ├── FilterBar.svelte
+│   │   ├── GenreSelector.svelte
+│   │   ├── NoteList.svelte
+│   │   ├── NotePopover.svelte
+│   │   ├── SyncModal.svelte
+│   │   ├── ThemeSwitcher.svelte
+│   │   ├── TuiSelect.svelte
+│   │   └── Viewer.svelte
+│   ├── lib/
+│   │   ├── api.ts
+│   │   ├── codecs.ts
+│   │   ├── highlights.ts
+│   │   ├── pdfCalm.ts
+│   │   ├── pdfjs.ts
+│   │   ├── stores.ts
+│   │   ├── types.ts
+│   │   └── utils.ts
+│   ├── main.ts
+│   ├── routes/
+│   │   ├── BookPage.svelte
+│   │   ├── MainPage.svelte
+│   │   └── SettingsPage.svelte
+│   └── styles/
+│       ├── global.css
+│       └── themes.css
+├── src-tauri/
+│   ├── .gitignore
+│   ├── build.rs
+│   ├── capabilities/
+│   │   └── default.json
+│   ├── Cargo.lock
+│   ├── Cargo.toml
+│   ├── icons/
+│   │   ├── 128x128.png
+│   │   ├── 128x128@2x.png
+│   │   ├── 32x32.png
+│   │   ├── icon.icns
+│   │   ├── icon.ico
+│   │   ├── icon.png
+│   │   ├── Square107x107Logo.png
+│   │   ├── Square142x142Logo.png
+│   │   ├── Square150x150Logo.png
+│   │   ├── Square284x284Logo.png
+│   │   ├── Square30x30Logo.png
+│   │   ├── Square310x310Logo.png
+│   │   ├── Square44x44Logo.png
+│   │   ├── Square71x71Logo.png
+│   │   ├── Square89x89Logo.png
+│   │   └── StoreLogo.png
+│   ├── src/
+│   │   ├── book.rs
+│   │   ├── citations.rs
+│   │   ├── commands.rs
+│   │   ├── config.rs
+│   │   ├── extract.rs
+│   │   ├── lib.rs
+│   │   ├── main.rs
+│   │   ├── metadata.rs
+│   │   ├── notes.rs
+│   │   ├── reader.rs
+│   │   ├── search.rs
+│   │   ├── sync/
+│   │   │   ├── archive.rs
+│   │   │   ├── crypto.rs
+│   │   │   ├── git_backend.rs
+│   │   │   ├── manifest.rs
+│   │   │   ├── mod.rs
+│   │   │   └── secrets.rs
+│   │   └── types/
+│   │       ├── book_payload.rs
+│   │       ├── filter_options.rs
+│   │       ├── mod.rs
+│   │       └── read_status.rs
+│   └── tauri.conf.json
+├── tsconfig.json
+├── vite.config.ts
+└── web/
+    └── .keep

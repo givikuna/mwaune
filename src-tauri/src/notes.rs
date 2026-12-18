@@ -66,10 +66,10 @@ pub fn notes_file_path(data_dir: &Path, book_id: &str) -> PathBuf {
 }
 
 pub fn load_notes(data_dir: &Path, book_id: &str) -> Result<NoteFile> {
-    let path = notes_file_path(data_dir, book_id);
+    let path: PathBuf = notes_file_path(data_dir, book_id);
 
     if path.exists() {
-        let raw = std::fs::read_to_string(path)?;
+        let raw: String = std::fs::read_to_string(path)?;
         Ok(serde_json::from_str(&raw)?)
     } else {
         Ok(NoteFile {
@@ -80,13 +80,26 @@ pub fn load_notes(data_dir: &Path, book_id: &str) -> Result<NoteFile> {
 }
 
 pub fn save_notes(data_dir: &Path, note_file: &NoteFile) -> Result<()> {
-    let dir = data_dir.join("notes");
-
+    let dir: PathBuf = data_dir.join("notes");
     std::fs::create_dir_all(&dir)?;
 
-    let path = notes_file_path(data_dir, &note_file.book_id);
+    let path: PathBuf = notes_file_path(data_dir, &note_file.book_id);
+    let tmp_path: PathBuf = dir.join(format!(
+        ".{}.json.tmp.{}",
+        note_file.book_id,
+        uuid::Uuid::new_v4()
+    ));
+    let payload: String = serde_json::to_string_pretty(note_file)?;
 
-    std::fs::write(path, serde_json::to_string_pretty(note_file)?)?;
+    if let Err(err) = std::fs::write(&tmp_path, payload) {
+        let _: Result<(), std::io::Error> = std::fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+
+    if let Err(err) = std::fs::rename(&tmp_path, &path) {
+        let _: Result<(), std::io::Error> = std::fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
 
     Ok(())
 }

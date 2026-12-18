@@ -15,13 +15,12 @@ pub const NONCE_LEN: usize = 12;
 pub const KEY_LEN: usize = 32;
 pub const GCM_TAG_LEN: usize = 16;
 
-pub const VAULT_AAD: &[u8] = b"mwaune-vault-v1";
-pub const DEK_WRAP_AAD: &[u8] = b"mwaune-dek-wrap-v2";
-pub const STATE_AAD: &[u8] = b"mwaune-state-v2";
+pub const DEK_WRAP_AAD: &[u8] = b"mwaune-dek-wrap-v3";
+pub const TREE_AAD: &[u8] = b"mwaune-tree-v3";
 
-const CTX_OBJ_ID: &str = "mwaune-v2-object-id";
-const CTX_OBJ_ENC: &str = "mwaune-v2-object-enc";
-const CTX_STATE_ENC: &str = "mwaune-v2-state-enc";
+const CTX_OBJ_ID: &str = "mwaune-v3-object-id";
+const CTX_OBJ_ENC: &str = "mwaune-v3-object-enc";
+const CTX_TREE_ENC: &str = "mwaune-v3-tree-enc";
 const HASH_READ_BUF_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +43,7 @@ impl Default for KdfParams {
 pub struct VaultKeys {
     pub obj_id_key: Zeroizing<[u8; KEY_LEN]>,
     pub obj_enc_key: Zeroizing<[u8; KEY_LEN]>,
-    pub state_enc_key: Zeroizing<[u8; KEY_LEN]>,
+    pub tree_enc_key: Zeroizing<[u8; KEY_LEN]>,
 }
 
 pub fn generate_salt() -> Result<[u8; SALT_LEN], SyncError> {
@@ -113,7 +112,7 @@ pub fn derive_vault_keys(dek: &[u8; KEY_LEN]) -> VaultKeys {
     VaultKeys {
         obj_id_key: Zeroizing::new(blake3::derive_key(CTX_OBJ_ID, dek)),
         obj_enc_key: Zeroizing::new(blake3::derive_key(CTX_OBJ_ENC, dek)),
-        state_enc_key: Zeroizing::new(blake3::derive_key(CTX_STATE_ENC, dek)),
+        tree_enc_key: Zeroizing::new(blake3::derive_key(CTX_TREE_ENC, dek)),
     }
 }
 
@@ -233,7 +232,19 @@ pub fn object_chunk_aad(
     chunk_idx: usize,
     chunk_count: usize,
 ) -> Vec<u8> {
-    format!("mwaune-obj-v2:{object_id}:{chunk_idx}/{chunk_count}").into_bytes()
+    format!("mwaune-obj-v3:{object_id}:{chunk_idx}/{chunk_count}").into_bytes()
+}
+
+pub fn hash_bytes_object_id(
+    bytes: &[u8],
+    obj_id_key: Option<&[u8; KEY_LEN]>,
+) -> String {
+    let mut hasher: blake3::Hasher = match obj_id_key {
+        | Some(key) => blake3::Hasher::new_keyed(key),
+        | None => blake3::Hasher::new(),
+    };
+    let _: &mut blake3::Hasher = hasher.update(bytes);
+    hasher.finalize().to_hex().to_string()
 }
 
 pub fn hash_file_object_id(
@@ -270,28 +281,4 @@ pub fn hash_file_object_id(
     }
 
     Ok(hasher.finalize().to_hex().to_string())
-}
-
-// ---------- V1 helpers ----------
-
-pub fn encrypt_payload(
-    plaintext: &[u8],
-    password: &str,
-    salt: &[u8; SALT_LEN],
-    nonce_bytes: &[u8; NONCE_LEN],
-    kdf: KdfParams,
-) -> Result<Vec<u8>, SyncError> {
-    let key_bytes: Zeroizing<[u8; KEY_LEN]> = derive_key(password, salt, kdf)?;
-    encrypt_with_key(plaintext, &key_bytes, nonce_bytes, VAULT_AAD)
-}
-
-pub fn decrypt_payload(
-    ciphertext: &[u8],
-    password: &str,
-    salt: &[u8; SALT_LEN],
-    nonce_bytes: &[u8; NONCE_LEN],
-    kdf: KdfParams,
-) -> Result<Vec<u8>, SyncError> {
-    let key_bytes: Zeroizing<[u8; KEY_LEN]> = derive_key(password, salt, kdf)?;
-    decrypt_with_key(ciphertext, &key_bytes, nonce_bytes, VAULT_AAD)
 }

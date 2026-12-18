@@ -12,34 +12,34 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use crate::book::Book;
 use crate::config::{
     Config, GitProvider, GitRemoteConfig, SecondaryLibraryConfig,
 };
+use crate::metadata::MetadataStore;
 use crate::sync::archive::{
-    collect_object_files, commit_v2_staging, compute_state_fingerprint,
-    copy_plain_library_dir, is_safe_object_rel_path,
-    materialize_object_from_chunks, pack_state_tar_zstd,
-    read_state_index_from_tar_zstd, unpack_library_tar_zstd,
-    unpack_state_tar_zstd, write_object_chunks,
+    atomic_write_file, collect_dir_files, commit_pull_staging, compress_bytes,
+    compute_tree_fingerprint, decompress_bytes, is_safe_entry_rel_path,
+    materialize_entry_to_file, read_entry_bytes, write_bytes_chunks,
+    write_file_chunks,
 };
 use crate::sync::crypto::{
-    decrypt_payload, derive_vault_keys, generate_dek, generate_nonce,
-    generate_salt, hash_file_object_id, open_blob, seal_blob, unwrap_dek,
-    wrap_dek, KdfParams, VaultKeys, KEY_LEN, NONCE_LEN, SALT_LEN, STATE_AAD,
+    derive_vault_keys, generate_dek, generate_nonce, generate_salt,
+    hash_bytes_object_id, hash_file_object_id, open_blob, seal_blob,
+    unwrap_dek, wrap_dek, KdfParams, VaultKeys, KEY_LEN, NONCE_LEN, SALT_LEN,
+    TREE_AAD,
 };
 use crate::sync::git_backend::{
-    cleanup_repo_for_v2, commit_and_push_workspace, compact_remote_branch,
+    cleanup_repo_for_v3, commit_and_push_workspace, compact_remote_branch,
     prepare_push_workspace, pull_repo_content, pull_repo_content_if_updated,
     repo_has_only_expected_vault_files, write_last_pull_sha, CompactOutput,
-    GitPushOutput, PulledRepoContent, PushWorkspace,
+    GitPushOutput, PulledRepo, PushWorkspace,
 };
 use crate::sync::manifest::{
-    build_encryption_v2, decode_encryption_params, decode_encryption_v2,
-    is_safe_chunk_filename, reassemble_and_verify, verify_blob_checksum,
-    AnyVaultManifest, ChunkEntry, EncryptionMeta, IndexedObject, StateEntry,
-    VaultEncryptionV2, VaultManifestV2, VaultStateIndex, MANIFEST_FILENAME,
-    OBJECTS_DIR_NAME, STATE_FILENAME_ENC, STATE_FILENAME_PLAIN,
-    VAULT_FORMAT_VERSION_V2,
+    build_encryption, decode_encryption, is_safe_filename, object_chunk_path,
+    object_chunk_rel_key, verify_blob_checksum, ChunkEntry, EntryKind, TreeRef,
+    VaultEncryption, VaultEntry, VaultManifest, VaultTree, MANIFEST_FILENAME,
+    TREE_FILENAME_ENC, TREE_FILENAME_PLAIN, VAULT_FORMAT_VERSION,
 };
 use crate::sync::secrets::{has_configured_secret, resolve_vault_password};
 
@@ -256,7 +256,6 @@ pub fn inspect_sync_status(
 
             let has_secret: bool =
                 !remote.encrypted || has_configured_secret(&remote);
-
             let is_primary: bool =
                 resolved_id == crate::config::PRIMARY_LIBRARY_ID;
             let auto_pull: bool =
@@ -286,15 +285,15 @@ pub fn inspect_sync_status(
     }
 }
 
-fn unwrap_v2_keys(
-    manifest: &VaultManifestV2,
+fn unwrap_vault_keys(
+    manifest: &VaultManifest,
     remote: &GitRemoteConfig,
 ) -> Result<Option<VaultKeys>, SyncError> {
     if !manifest.encrypted {
         return Ok(None);
     }
 
-    let enc_meta: &VaultEncryptionV2 =
+    let enc_meta: &VaultEncryption =
         manifest.encryption.as_ref().ok_or_else(|| -> SyncError {
             SyncError::InvalidManifest(
                 "Manifest marked encrypted=true without encryption metadata"
@@ -307,7 +306,7 @@ fn unwrap_v2_keys(
         [u8; NONCE_LEN],
         Vec<u8>,
         KdfParams,
-    ) = decode_encryption_v2(enc_meta)?;
+    ) = decode_encryption(enc_meta)?;
     let password: Zeroizing<String> = resolve_vault_password(remote)?;
     let dek: Zeroizing<[u8; KEY_LEN]> = unwrap_dek(
         &wrapped_dek,
@@ -320,43 +319,61 @@ fn unwrap_v2_keys(
     Ok(Some(derive_vault_keys(&dek)))
 }
 
-fn read_existing_v2_state_index(
+fn read_vault_tree(
     repo_dir: &Path,
-    manifest: &VaultManifestV2,
+    manifest: &VaultManifest,
     keys: Option<&VaultKeys>,
-) -> Result<VaultStateIndex, SyncError> {
-    if !is_safe_chunk_filename(&manifest.state.filename) {
+) -> Result<VaultTree, SyncError> {
+    if !is_safe_filename(&manifest.tree.filename) {
         return Err(SyncError::InvalidManifest(format!(
-            "Unsafe state filename: {}",
-            manifest.state.filename
+            "Unsafe tree filename: {}",
+            manifest.tree.filename
         )));
     }
 
-    let state_raw: Vec<u8> = fs::read(repo_dir.join(&manifest.state.filename))
+    let raw: Vec<u8> = fs::read(repo_dir.join(&manifest.tree.filename))
         .map_err(|e: std::io::Error| -> SyncError {
             SyncError::Git(format!(
-                "Missing state file {}: {e}",
-                manifest.state.filename
+                "Missing tree file {}: {e}",
+                manifest.tree.filename
             ))
         })?;
 
     verify_blob_checksum(
-        &state_raw,
-        manifest.state.size_bytes,
-        &manifest.state.blake3,
-        "Vault state",
+        &raw,
+        manifest.tree.size_bytes,
+        &manifest.tree.blake3,
+        "Vault tree",
     )?;
 
-    let state_tar_zstd: Vec<u8> = match keys {
-        | Some(k) => open_blob(&state_raw, &k.state_enc_key, STATE_AAD)?,
-        | None => state_raw,
+    let json_bytes: Vec<u8> = match keys {
+        | Some(k) => {
+            let compressed: Vec<u8> =
+                open_blob(&raw, &k.tree_enc_key, TREE_AAD)?;
+            decompress_bytes(&compressed)?
+        },
+        | None => raw,
     };
 
-    read_state_index_from_tar_zstd(&state_tar_zstd)
+    let tree: VaultTree = serde_json::from_slice(&json_bytes).map_err(
+        |e: serde_json::Error| -> SyncError {
+            SyncError::InvalidManifest(format!("Malformed vault tree: {e}"))
+        },
+    )?;
+
+    if tree.version != VAULT_FORMAT_VERSION {
+        return Err(SyncError::InvalidManifest(format!(
+            "Unsupported tree version: {}",
+            tree.version
+        )));
+    }
+
+    Ok(tree)
 }
 
 fn chunks_present_in_repo(
-    repo_objects_dir: &Path,
+    repo_dir: &Path,
+    object_id: &str,
     chunks: &[ChunkEntry],
 ) -> bool {
     if chunks.is_empty() {
@@ -364,14 +381,24 @@ fn chunks_present_in_repo(
     }
 
     chunks.iter().all(|c: &ChunkEntry| -> bool {
-        if !is_safe_chunk_filename(&c.filename) {
+        let Ok(path) = object_chunk_path(repo_dir, object_id, &c.filename)
+        else {
             return false;
-        }
-        fs::metadata(repo_objects_dir.join(&c.filename))
+        };
+        fs::metadata(&path)
             .map(|m: fs::Metadata| -> bool {
                 m.is_file() && m.len() == c.size_bytes as u64
             })
             .unwrap_or(false)
+    })
+}
+
+fn canonical_book_bytes(book: &Book) -> Result<Vec<u8>, SyncError> {
+    serde_json::to_vec(book).map_err(|e: serde_json::Error| -> SyncError {
+        SyncError::Archive(format!(
+            "Failed serializing book {}: {e}",
+            book.id
+        ))
     })
 }
 
@@ -380,51 +407,39 @@ pub fn push_library(
     now_unix: i64,
 ) -> Result<PushResult, SyncError> {
     let ws: PushWorkspace = prepare_push_workspace(&target.remote, now_unix)?;
-    let repo_objects_dir: PathBuf = ws.repo_dir.join(OBJECTS_DIR_NAME);
 
-    let matching_prev_v2: Option<&VaultManifestV2> = match &ws.existing_manifest
-    {
-        | Some(AnyVaultManifest::V2(prev))
-            if prev.encrypted == target.remote.encrypted =>
-        {
-            Some(prev)
-        },
+    let matching_prev: Option<&VaultManifest> = match &ws.existing_manifest {
+        | Some(prev) if prev.encrypted == target.remote.encrypted => Some(prev),
         | _ => None,
     };
 
-    let (keys, encryption_meta): (
-        Option<VaultKeys>,
-        Option<VaultEncryptionV2>,
-    ) = if target.remote.encrypted {
-        if let Some(prev) = matching_prev_v2 {
-            let unwrapped: Option<VaultKeys> =
-                unwrap_v2_keys(prev, &target.remote)?;
-            (unwrapped, prev.encryption.clone())
+    let (keys, encryption_meta): (Option<VaultKeys>, Option<VaultEncryption>) =
+        if target.remote.encrypted {
+            if let Some(prev) = matching_prev {
+                let unwrapped: Option<VaultKeys> =
+                    unwrap_vault_keys(prev, &target.remote)?;
+                (unwrapped, prev.encryption.clone())
+            } else {
+                let password: Zeroizing<String> =
+                    resolve_vault_password(&target.remote)?;
+                let dek: Zeroizing<[u8; KEY_LEN]> = generate_dek()?;
+                let salt: [u8; SALT_LEN] = generate_salt()?;
+                let wrap_nonce: [u8; NONCE_LEN] = generate_nonce()?;
+                let kdf: KdfParams = KdfParams::default();
+                let wrapped_dek: Vec<u8> =
+                    wrap_dek(&dek, password.as_str(), &salt, &wrap_nonce, kdf)?;
+                let enc_meta: VaultEncryption =
+                    build_encryption(&salt, &wrap_nonce, &wrapped_dek, kdf);
+                (Some(derive_vault_keys(&dek)), Some(enc_meta))
+            }
         } else {
-            let password: Zeroizing<String> =
-                resolve_vault_password(&target.remote)?;
-            let dek: Zeroizing<[u8; KEY_LEN]> = generate_dek()?;
-            let salt: [u8; SALT_LEN] = generate_salt()?;
-            let wrap_nonce: [u8; NONCE_LEN] = generate_nonce()?;
-            let kdf: KdfParams = KdfParams::default();
-            let wrapped_dek: Vec<u8> =
-                wrap_dek(&dek, password.as_str(), &salt, &wrap_nonce, kdf)?;
-            let enc_meta: VaultEncryptionV2 =
-                build_encryption_v2(&salt, &wrap_nonce, &wrapped_dek, kdf);
-            (Some(derive_vault_keys(&dek)), Some(enc_meta))
-        }
-    } else {
-        (None, None)
-    };
+            (None, None)
+        };
 
-    let existing_index: Option<VaultStateIndex> = match matching_prev_v2 {
+    let existing_tree: Option<VaultTree> = match matching_prev {
         | Some(prev) => {
-            match read_existing_v2_state_index(
-                &ws.repo_dir,
-                prev,
-                keys.as_ref(),
-            ) {
-                | Ok(idx) => Some(idx),
+            match read_vault_tree(&ws.repo_dir, prev, keys.as_ref()) {
+                | Ok(tree) => Some(tree),
                 | Err(SyncError::DecryptionFailed(msg)) => {
                     return Err(SyncError::DecryptionFailed(msg));
                 },
@@ -434,12 +449,18 @@ pub fn push_library(
         | None => None,
     };
 
-    let mut reusable_objects: HashMap<String, Vec<ChunkEntry>> = HashMap::new();
-    if let Some(ref prev_idx) = existing_index {
-        for obj in &prev_idx.objects {
-            if chunks_present_in_repo(&repo_objects_dir, &obj.chunks) {
-                let _: Option<Vec<ChunkEntry>> = reusable_objects
-                    .insert(obj.object_id.clone(), obj.chunks.clone());
+    let mut reusable: HashMap<(String, bool), Vec<ChunkEntry>> = HashMap::new();
+    if let Some(ref prev_tree) = existing_tree {
+        for entry in &prev_tree.entries {
+            if chunks_present_in_repo(
+                &ws.repo_dir,
+                &entry.object_id,
+                &entry.chunks,
+            ) {
+                let _: Option<Vec<ChunkEntry>> = reusable.insert(
+                    (entry.object_id.clone(), entry.compressed),
+                    entry.chunks.clone(),
+                );
             }
         }
     }
@@ -450,31 +471,41 @@ pub fn push_library(
     let obj_enc_key: Option<&[u8; KEY_LEN]> = keys
         .as_ref()
         .map(|k: &VaultKeys| -> &[u8; KEY_LEN] { &k.obj_enc_key });
+    let compress_json: bool = target.remote.encrypted;
 
-    let local_objects: Vec<(String, PathBuf, u64)> =
-        collect_object_files(&target.local_path)?;
-
-    let mut new_objects: Vec<IndexedObject> =
-        Vec::with_capacity(local_objects.len());
-    let mut written_objects: HashMap<String, Vec<ChunkEntry>> = HashMap::new();
+    let mut entries: Vec<VaultEntry> = Vec::new();
+    let mut written: HashMap<(String, bool), Vec<ChunkEntry>> = HashMap::new();
     let mut uploaded_chunks: usize = 0;
     let mut uploaded_bytes: usize = 0;
 
-    for (rel_path, abs_path, plain_size) in local_objects {
-        let object_id: String = hash_file_object_id(&abs_path, obj_id_key)?;
+    // 1. Atomic per-book metadata records
+    let store: MetadataStore =
+        MetadataStore::load(&target.local_path).unwrap_or_default();
+    let mut sorted_books: Vec<&Book> = store.books.iter().collect();
+    sorted_books.sort_by(|a: &&Book, b: &&Book| a.id.cmp(&b.id));
 
-        let chunks: Vec<ChunkEntry> = if let Some(existing_chunks) =
-            reusable_objects.get(&object_id)
+    for book in sorted_books {
+        if !is_safe_filename(&book.id) {
+            return Err(SyncError::Archive(format!(
+                "Unsafe book id: {}",
+                book.id
+            )));
+        }
+        let plain: Vec<u8> = canonical_book_bytes(book)?;
+        let object_id: String = hash_bytes_object_id(&plain, obj_id_key);
+        let cache_key: (String, bool) = (object_id.clone(), compress_json);
+
+        let chunks: Vec<ChunkEntry> = if let Some(c) = reusable.get(&cache_key)
         {
-            existing_chunks.clone()
-        } else if let Some(already_written) = written_objects.get(&object_id) {
-            already_written.clone()
+            c.clone()
+        } else if let Some(c) = written.get(&cache_key) {
+            c.clone()
         } else {
-            let fresh: Vec<ChunkEntry> = write_object_chunks(
-                &abs_path,
+            let fresh: Vec<ChunkEntry> = write_bytes_chunks(
+                &plain,
                 &object_id,
-                plain_size,
-                &repo_objects_dir,
+                compress_json,
+                &ws.repo_dir,
                 obj_enc_key,
             )?;
             uploaded_chunks += fresh.len();
@@ -483,46 +514,141 @@ pub fn push_library(
                 .map(|c: &ChunkEntry| -> usize { c.size_bytes })
                 .sum::<usize>();
             let _: Option<Vec<ChunkEntry>> =
-                written_objects.insert(object_id.clone(), fresh.clone());
+                written.insert(cache_key, fresh.clone());
             fresh
         };
 
-        new_objects.push(IndexedObject {
-            rel_path,
+        entries.push(VaultEntry {
+            kind: EntryKind::Meta,
+            rel_path: format!("meta/{}.json", book.id),
             object_id,
-            plain_size,
+            plain_size: plain.len() as u64,
+            compressed: compress_json,
             chunks,
         });
     }
 
-    let state_fingerprint: String =
-        compute_state_fingerprint(&target.local_path, &new_objects)?;
+    // 2. Atomic per-book note files
+    for (rel_path, abs_path, _) in
+        collect_dir_files(&target.local_path, EntryKind::Note)?
+    {
+        let plain: Vec<u8> =
+            fs::read(&abs_path).map_err(|e: std::io::Error| -> SyncError {
+                SyncError::Archive(format!(
+                    "Failed reading {}: {e}",
+                    abs_path.display()
+                ))
+            })?;
+        let object_id: String = hash_bytes_object_id(&plain, obj_id_key);
+        let cache_key: (String, bool) = (object_id.clone(), compress_json);
 
-    let state_filename: &str = if target.remote.encrypted {
-        STATE_FILENAME_ENC
-    } else {
-        STATE_FILENAME_PLAIN
-    };
+        let chunks: Vec<ChunkEntry> = if let Some(c) = reusable.get(&cache_key)
+        {
+            c.clone()
+        } else if let Some(c) = written.get(&cache_key) {
+            c.clone()
+        } else {
+            let fresh: Vec<ChunkEntry> = write_bytes_chunks(
+                &plain,
+                &object_id,
+                compress_json,
+                &ws.repo_dir,
+                obj_enc_key,
+            )?;
+            uploaded_chunks += fresh.len();
+            uploaded_bytes += fresh
+                .iter()
+                .map(|c: &ChunkEntry| -> usize { c.size_bytes })
+                .sum::<usize>();
+            let _: Option<Vec<ChunkEntry>> =
+                written.insert(cache_key, fresh.clone());
+            fresh
+        };
 
-    let mut keep_object_filenames: HashSet<String> = HashSet::new();
-    let mut unique_chunk_sizes: HashMap<String, usize> = HashMap::new();
-    for obj in &new_objects {
-        for chunk in &obj.chunks {
-            let _: bool = keep_object_filenames.insert(chunk.filename.clone());
-            let _: Option<usize> = unique_chunk_sizes
-                .insert(chunk.filename.clone(), chunk.size_bytes);
+        entries.push(VaultEntry {
+            kind: EntryKind::Note,
+            rel_path,
+            object_id,
+            plain_size: plain.len() as u64,
+            compressed: compress_json,
+            chunks,
+        });
+    }
+
+    // 3. Atomic books and covers (streamed, uncompressed)
+    for kind in [EntryKind::Book, EntryKind::Cover] {
+        for (rel_path, abs_path, plain_size) in
+            collect_dir_files(&target.local_path, kind)?
+        {
+            let object_id: String = hash_file_object_id(&abs_path, obj_id_key)?;
+            let cache_key: (String, bool) = (object_id.clone(), false);
+
+            let chunks: Vec<ChunkEntry> =
+                if let Some(c) = reusable.get(&cache_key) {
+                    c.clone()
+                } else if let Some(c) = written.get(&cache_key) {
+                    c.clone()
+                } else {
+                    let fresh: Vec<ChunkEntry> = write_file_chunks(
+                        &abs_path,
+                        &object_id,
+                        plain_size,
+                        &ws.repo_dir,
+                        obj_enc_key,
+                    )?;
+                    uploaded_chunks += fresh.len();
+                    uploaded_bytes += fresh
+                        .iter()
+                        .map(|c: &ChunkEntry| -> usize { c.size_bytes })
+                        .sum::<usize>();
+                    let _: Option<Vec<ChunkEntry>> =
+                        written.insert(cache_key, fresh.clone());
+                    fresh
+                };
+
+            entries.push(VaultEntry {
+                kind,
+                rel_path,
+                object_id,
+                plain_size,
+                compressed: false,
+                chunks,
+            });
         }
     }
 
-    if let (Some(ref prev_idx), Some(ref base_sha)) =
-        (&existing_index, &ws.base_commit_sha)
+    entries.sort_by(|a: &VaultEntry, b: &VaultEntry| {
+        (a.kind, &a.rel_path).cmp(&(b.kind, &b.rel_path))
+    });
+
+    let fingerprint: String = compute_tree_fingerprint(&entries);
+    let tree_filename: &str = if target.remote.encrypted {
+        TREE_FILENAME_ENC
+    } else {
+        TREE_FILENAME_PLAIN
+    };
+
+    let mut keep_object_keys: HashSet<String> = HashSet::new();
+    let mut unique_chunk_sizes: HashMap<String, usize> = HashMap::new();
+    for entry in &entries {
+        for chunk in &entry.chunks {
+            let rel_key: String =
+                object_chunk_rel_key(&entry.object_id, &chunk.filename)?;
+            let _: bool = keep_object_keys.insert(rel_key.clone());
+            let _: Option<usize> =
+                unique_chunk_sizes.insert(rel_key, chunk.size_bytes);
+        }
+    }
+
+    if let (Some(ref prev_tree), Some(ref base_sha)) =
+        (&existing_tree, &ws.base_commit_sha)
     {
-        if prev_idx.state_fingerprint == state_fingerprint
+        if prev_tree.fingerprint == fingerprint
             && uploaded_chunks == 0
             && repo_has_only_expected_vault_files(
                 &ws.repo_dir,
-                state_filename,
-                &keep_object_filenames,
+                tree_filename,
+                &keep_object_keys,
             )?
         {
             return Ok(PushResult {
@@ -538,73 +664,73 @@ pub fn push_library(
         }
     }
 
-    cleanup_repo_for_v2(
-        &ws.repo_dir,
-        state_filename,
-        &keep_object_filenames,
+    cleanup_repo_for_v3(&ws.repo_dir, tree_filename, &keep_object_keys)?;
+
+    let vault_tree: VaultTree = VaultTree {
+        version: VAULT_FORMAT_VERSION,
+        fingerprint,
+        entries,
+    };
+
+    let tree_stored: Vec<u8> = match &keys {
+        | Some(k) => {
+            let compact_json: Vec<u8> = serde_json::to_vec(&vault_tree)
+                .map_err(|e: serde_json::Error| -> SyncError {
+                    SyncError::InvalidManifest(format!(
+                        "Failed serializing vault tree: {e}"
+                    ))
+                })?;
+            let compressed: Vec<u8> = compress_bytes(&compact_json)?;
+            seal_blob(&compressed, &k.tree_enc_key, TREE_AAD)?
+        },
+        | None => serde_json::to_vec_pretty(&vault_tree).map_err(
+            |e: serde_json::Error| -> SyncError {
+                SyncError::InvalidManifest(format!(
+                    "Failed serializing vault tree: {e}"
+                ))
+            },
+        )?,
+    };
+
+    let tree_ref: TreeRef = TreeRef {
+        filename: tree_filename.to_string(),
+        size_bytes: tree_stored.len(),
+        blake3: blake3::hash(&tree_stored).to_hex().to_string(),
+    };
+
+    atomic_write_file(
+        &ws.repo_dir.join(&tree_ref.filename),
+        &tree_stored,
     )?;
-
-    let state_index: VaultStateIndex = VaultStateIndex {
-        version: VAULT_FORMAT_VERSION_V2,
-        state_fingerprint,
-        objects: new_objects,
-    };
-
-    let state_tar_zstd: Vec<u8> =
-        pack_state_tar_zstd(&target.local_path, &state_index)?;
-    let state_stored: Vec<u8> = match &keys {
-        | Some(k) => seal_blob(&state_tar_zstd, &k.state_enc_key, STATE_AAD)?,
-        | None => state_tar_zstd,
-    };
-
-    let state_entry: StateEntry = StateEntry {
-        filename: state_filename.to_string(),
-        size_bytes: state_stored.len(),
-        blake3: blake3::hash(&state_stored).to_hex().to_string(),
-    };
-
-    fs::write(
-        ws.repo_dir.join(&state_entry.filename),
-        &state_stored,
-    )
-    .map_err(|e: std::io::Error| -> SyncError {
-        SyncError::Git(format!(
-            "Failed writing {}: {e}",
-            state_entry.filename
-        ))
-    })?;
-
     uploaded_chunks += 1;
-    uploaded_bytes += state_entry.size_bytes;
+    uploaded_bytes += tree_ref.size_bytes;
 
-    let total_vault_bytes: usize = state_entry.size_bytes
+    let total_vault_bytes: usize = tree_ref.size_bytes
         + unique_chunk_sizes.values().copied().sum::<usize>();
 
-    let manifest: VaultManifestV2 = VaultManifestV2 {
-        version: VAULT_FORMAT_VERSION_V2,
+    let manifest: VaultManifest = VaultManifest {
+        version: VAULT_FORMAT_VERSION,
         created_at_unix: now_unix,
         encrypted: target.remote.encrypted,
         encryption: encryption_meta,
-        state: state_entry,
-        object_count: state_index.objects.len(),
+        tree: tree_ref,
+        entry_count: vault_tree.entries.len(),
         total_bytes: total_vault_bytes,
     };
 
-    let manifest_json: String = serde_json::to_string_pretty(&manifest)
+    let manifest_bytes: Vec<u8> = serde_json::to_vec_pretty(&manifest)
         .map_err(|e: serde_json::Error| -> SyncError {
             SyncError::InvalidManifest(format!(
-                "Failed serializing v2 manifest: {e}"
+                "Failed serializing manifest: {e}"
             ))
         })?;
-
-    fs::write(ws.repo_dir.join(MANIFEST_FILENAME), manifest_json).map_err(
-        |e: std::io::Error| -> SyncError {
-            SyncError::Git(format!("Failed writing {MANIFEST_FILENAME}: {e}"))
-        },
+    atomic_write_file(
+        &ws.repo_dir.join(MANIFEST_FILENAME),
+        &manifest_bytes,
     )?;
 
     let commit_msg: String = format!(
-        "mwaune sync v2: {} updated blob(s), {} bytes ({}, {} objects total)",
+        "mwaune sync v3: {} updated blob(s), {} bytes ({}, {} entries total)",
         uploaded_chunks,
         uploaded_bytes,
         if manifest.encrypted {
@@ -612,7 +738,7 @@ pub fn push_library(
         } else {
             "plain"
         },
-        manifest.object_count
+        manifest.entry_count
     );
 
     let push_out: GitPushOutput =
@@ -630,7 +756,7 @@ pub fn push_library(
     })
 }
 
-fn local_object_matches(
+fn local_file_matches(
     local_file: &Path,
     expected_size: u64,
     expected_id: &str,
@@ -650,11 +776,9 @@ fn local_object_matches(
         .unwrap_or(false)
 }
 
-fn apply_v2_pull(
+fn apply_pulled_repo(
     target: &ResolvedSyncTarget,
-    manifest: &VaultManifestV2,
-    repo_dir: &Path,
-    commit_sha: String,
+    pulled: PulledRepo,
 ) -> Result<PullResult, SyncError> {
     let dest: &Path = target.local_path.as_path();
     fs::create_dir_all(dest).map_err(|e: std::io::Error| -> SyncError {
@@ -664,37 +788,32 @@ fn apply_v2_pull(
         ))
     })?;
 
-    if !is_safe_chunk_filename(&manifest.state.filename) {
-        return Err(SyncError::InvalidManifest(format!(
-            "Unsafe state filename: {}",
-            manifest.state.filename
-        )));
-    }
+    let keys: Option<VaultKeys> =
+        unwrap_vault_keys(&pulled.manifest, &target.remote)?;
+    let tree: VaultTree =
+        read_vault_tree(&pulled.repo_dir, &pulled.manifest, keys.as_ref())?;
 
-    let keys: Option<VaultKeys> = unwrap_v2_keys(manifest, &target.remote)?;
+    let obj_id_key: Option<&[u8; KEY_LEN]> = keys
+        .as_ref()
+        .map(|k: &VaultKeys| -> &[u8; KEY_LEN] { &k.obj_id_key });
+    let obj_enc_key: Option<&[u8; KEY_LEN]> = keys
+        .as_ref()
+        .map(|k: &VaultKeys| -> &[u8; KEY_LEN] { &k.obj_enc_key });
 
-    let state_raw: Vec<u8> = fs::read(repo_dir.join(&manifest.state.filename))
-        .map_err(|e: std::io::Error| -> SyncError {
-            SyncError::Git(format!(
-                "Missing state file {}: {e}",
-                manifest.state.filename
-            ))
-        })?;
-
-    verify_blob_checksum(
-        &state_raw,
-        manifest.state.size_bytes,
-        &manifest.state.blake3,
-        "Vault state",
-    )?;
-
-    let state_tar_zstd: Vec<u8> = match &keys {
-        | Some(k) => open_blob(&state_raw, &k.state_enc_key, STATE_AAD)?,
-        | None => state_raw,
-    };
+    let existing_store: MetadataStore =
+        MetadataStore::load(dest).unwrap_or_default();
+    let local_books_by_hash: HashMap<(String, String), Book> = existing_store
+        .books
+        .into_iter()
+        .filter_map(|book: Book| -> Option<((String, String), Book)> {
+            let bytes: Vec<u8> = canonical_book_bytes(&book).ok()?;
+            let oid: String = hash_bytes_object_id(&bytes, obj_id_key);
+            Some(((format!("meta/{}.json", book.id), oid), book))
+        })
+        .collect();
 
     let staging_dir: PathBuf =
-        dest.join(format!(".mwaune-unpack-{}", uuid::Uuid::new_v4()));
+        dest.join(format!(".mwaune-stage-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&staging_dir).map_err(
         |e: std::io::Error| -> SyncError {
             SyncError::Archive(format!("Failed creating staging dir: {e}"))
@@ -702,62 +821,88 @@ fn apply_v2_pull(
     )?;
 
     let work_result: Result<(usize, usize), SyncError> = (|| {
-        let state_index: VaultStateIndex =
-            unpack_state_tar_zstd(&state_tar_zstd, &staging_dir)?;
-
-        let obj_id_key: Option<&[u8; KEY_LEN]> = keys
-            .as_ref()
-            .map(|k: &VaultKeys| -> &[u8; KEY_LEN] { &k.obj_id_key });
-        let obj_enc_key: Option<&[u8; KEY_LEN]> = keys
-            .as_ref()
-            .map(|k: &VaultKeys| -> &[u8; KEY_LEN] { &k.obj_enc_key });
-
-        let repo_objects_dir: PathBuf = repo_dir.join(OBJECTS_DIR_NAME);
-        let objects_out_dir: PathBuf = staging_dir.join("objects-out");
-
-        let mut desired_paths: HashSet<String> =
-            HashSet::with_capacity(state_index.objects.len());
-        let mut materialized_rel_paths: Vec<String> = Vec::new();
-        let mut pulled_bytes: usize = manifest.state.size_bytes;
+        let files_stage: PathBuf = staging_dir.join("files");
+        let mut desired_files: HashSet<String> = HashSet::new();
+        let mut materialized_files: Vec<String> = Vec::new();
+        let mut books: Vec<Book> = Vec::new();
+        let mut pulled_bytes: usize = pulled.manifest.tree.size_bytes;
         let mut pulled_chunks: usize = 1;
 
-        for obj in &state_index.objects {
-            if !is_safe_object_rel_path(Path::new(&obj.rel_path)) {
+        for entry in &tree.entries {
+            if !is_safe_entry_rel_path(entry.kind, Path::new(&entry.rel_path)) {
                 return Err(SyncError::Archive(format!(
-                    "Refusing disallowed object path: {}",
-                    obj.rel_path
+                    "Refusing disallowed entry path: {}",
+                    entry.rel_path
                 )));
             }
-            let _: bool = desired_paths.insert(obj.rel_path.clone());
 
-            let local_file: PathBuf = dest.join(&obj.rel_path);
-            if local_object_matches(
-                &local_file,
-                obj.plain_size,
-                &obj.object_id,
-                obj_id_key,
-            ) {
-                continue;
+            if entry.kind == EntryKind::Meta {
+                let lookup_key: (String, String) =
+                    (entry.rel_path.clone(), entry.object_id.clone());
+                if let Some(cached) = local_books_by_hash.get(&lookup_key) {
+                    books.push(cached.clone());
+                    continue;
+                }
+
+                let (plain, bytes_read): (Vec<u8>, usize) = read_entry_bytes(
+                    entry,
+                    &pulled.repo_dir,
+                    obj_enc_key,
+                    obj_id_key,
+                )?;
+                let book: Book = serde_json::from_slice(&plain).map_err(
+                    |e: serde_json::Error| -> SyncError {
+                        SyncError::InvalidManifest(format!(
+                            "Malformed book record {}: {e}",
+                            entry.rel_path
+                        ))
+                    },
+                )?;
+                books.push(book);
+                pulled_bytes += bytes_read;
+                pulled_chunks += entry.chunks.len();
+            } else {
+                let _: bool = desired_files.insert(entry.rel_path.clone());
+                let local_file: PathBuf = dest.join(&entry.rel_path);
+
+                if local_file_matches(
+                    &local_file,
+                    entry.plain_size,
+                    &entry.object_id,
+                    obj_id_key,
+                ) {
+                    continue;
+                }
+
+                let staged_file: PathBuf = files_stage.join(&entry.rel_path);
+                let bytes_read: usize = materialize_entry_to_file(
+                    entry,
+                    &pulled.repo_dir,
+                    &staged_file,
+                    obj_enc_key,
+                    obj_id_key,
+                )?;
+                pulled_bytes += bytes_read;
+                pulled_chunks += entry.chunks.len();
+                materialized_files.push(entry.rel_path.clone());
             }
-
-            let staged_file: PathBuf = objects_out_dir.join(&obj.rel_path);
-            let bytes_read: usize = materialize_object_from_chunks(
-                obj,
-                &repo_objects_dir,
-                &staged_file,
-                obj_enc_key,
-                obj_id_key,
-            )?;
-            pulled_bytes += bytes_read;
-            pulled_chunks += obj.chunks.len();
-            materialized_rel_paths.push(obj.rel_path.clone());
         }
 
-        commit_v2_staging(
+        books.sort_by(|a: &Book, b: &Book| a.id.cmp(&b.id));
+        let meta_store: MetadataStore = MetadataStore { books };
+        let meta_json: Vec<u8> = serde_json::to_vec_pretty(&meta_store)
+            .map_err(|e: serde_json::Error| -> SyncError {
+                SyncError::Archive(format!(
+                    "Failed serializing metadata.json: {e}"
+                ))
+            })?;
+        atomic_write_file(&staging_dir.join("metadata.json"), &meta_json)?;
+
+        commit_pull_staging(
             &staging_dir,
             dest,
-            &desired_paths,
-            &materialized_rel_paths,
+            &desired_files,
+            &materialized_files,
         )?;
         Ok((pulled_bytes, pulled_chunks))
     })();
@@ -771,110 +916,30 @@ fn apply_v2_pull(
         },
     };
 
+    write_last_pull_sha(dest, &pulled.commit_sha)?;
+
     Ok(PullResult {
         library_id: target.library_id.clone(),
         local_path: target.local_path.clone(),
-        commit_sha,
+        commit_sha: pulled.commit_sha,
         total_bytes: pulled_bytes,
         chunk_count: pulled_chunks,
-        encrypted: manifest.encrypted,
+        encrypted: pulled.manifest.encrypted,
     })
-}
-
-fn apply_pulled_content(
-    target: &ResolvedSyncTarget,
-    content: PulledRepoContent,
-) -> Result<PullResult, SyncError> {
-    let dest: &Path = target.local_path.as_path();
-
-    let result: PullResult = match content {
-        | PulledRepoContent::VaultV2 {
-            manifest,
-            repo_dir,
-            commit_sha,
-        } => apply_v2_pull(target, &manifest, &repo_dir, commit_sha)?,
-        | PulledRepoContent::VaultV1 {
-            manifest,
-            chunk_blobs,
-            commit_sha,
-        } => {
-            let payload: Vec<u8> =
-                reassemble_and_verify(&manifest, &chunk_blobs)?;
-
-            let archive_bytes: Vec<u8> = if manifest.encrypted {
-                let enc_meta: &EncryptionMeta =
-                    manifest.encryption.as_ref().ok_or_else(
-                        || -> SyncError {
-                            SyncError::InvalidManifest(
-                                "Manifest marked encrypted=true without encryption metadata"
-                                    .to_string(),
-                            )
-                        },
-                    )?;
-
-                let (salt, nonce, kdf): (
-                    [u8; SALT_LEN],
-                    [u8; NONCE_LEN],
-                    KdfParams,
-                ) = decode_encryption_params(enc_meta)?;
-                let password: Zeroizing<String> =
-                    resolve_vault_password(&target.remote)?;
-
-                decrypt_payload(
-                    &payload,
-                    password.as_str(),
-                    &salt,
-                    &nonce,
-                    kdf,
-                )?
-            } else {
-                payload
-            };
-
-            unpack_library_tar_zstd(&archive_bytes, dest)?;
-
-            PullResult {
-                library_id: target.library_id.clone(),
-                local_path: target.local_path.clone(),
-                commit_sha,
-                total_bytes: manifest.total_bytes,
-                chunk_count: manifest.chunks.len(),
-                encrypted: manifest.encrypted,
-            }
-        },
-        | PulledRepoContent::PlainDir {
-            repo_dir,
-            commit_sha,
-        } => {
-            let total_bytes: usize = copy_plain_library_dir(&repo_dir, dest)?;
-
-            PullResult {
-                library_id: target.library_id.clone(),
-                local_path: target.local_path.clone(),
-                commit_sha,
-                total_bytes,
-                chunk_count: 1,
-                encrypted: false,
-            }
-        },
-    };
-
-    write_last_pull_sha(dest, &result.commit_sha)?;
-    Ok(result)
 }
 
 pub fn pull_library(
     target: &ResolvedSyncTarget,
 ) -> Result<PullResult, SyncError> {
-    let content: PulledRepoContent = pull_repo_content(&target.remote)?;
-    apply_pulled_content(target, content)
+    let pulled: PulledRepo = pull_repo_content(&target.remote)?;
+    apply_pulled_repo(target, pulled)
 }
 
 pub fn pull_library_if_updated(
     target: &ResolvedSyncTarget,
 ) -> Result<Option<PullResult>, SyncError> {
     match pull_repo_content_if_updated(&target.remote, &target.local_path)? {
-        | Some(content) => apply_pulled_content(target, content).map(Some),
+        | Some(pulled) => apply_pulled_repo(target, pulled).map(Some),
         | None => Ok(None),
     }
 }
@@ -953,56 +1018,31 @@ pub fn auto_pull_libraries(cfg: &Config) -> AutoPullSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync::archive::{compute_chunk_ranges, MAX_CHUNK_BYTES};
-    use crate::sync::crypto::{encrypt_payload, object_chunk_aad};
-    use crate::sync::git_backend::build_pr_url;
+    use crate::sync::archive::{compute_chunk_ranges_u64, MAX_CHUNK_BYTES};
+    use crate::sync::crypto::object_chunk_aad;
+    use crate::sync::git_backend::{build_pr_url, parse_ls_remote_head};
 
     #[test]
     fn even_splitting_stays_under_limit() {
-        let total: usize = 200 * 1024 * 1024;
-        let ranges: Vec<(usize, usize)> =
-            compute_chunk_ranges(total, MAX_CHUNK_BYTES);
+        let total: u64 = 200 * 1024 * 1024;
+        let ranges: Vec<(u64, u64)> =
+            compute_chunk_ranges_u64(total, MAX_CHUNK_BYTES as u64);
         assert_eq!(ranges.len(), 3);
 
-        let sizes: Vec<usize> = ranges
+        let sizes: Vec<u64> = ranges
             .iter()
-            .map(|(s, e): &(usize, usize)| -> usize { e - s })
+            .map(|(s, e): &(u64, u64)| -> u64 { e - s })
             .collect();
-        let min_sz: usize = *sizes.iter().min().unwrap();
-        let max_sz: usize = *sizes.iter().max().unwrap();
+        let min_sz: u64 = *sizes.iter().min().unwrap();
+        let max_sz: u64 = *sizes.iter().max().unwrap();
 
-        assert!(max_sz <= MAX_CHUNK_BYTES);
+        assert!(max_sz <= MAX_CHUNK_BYTES as u64);
         assert!(max_sz - min_sz <= 1);
-        assert_eq!(sizes.iter().sum::<usize>(), total);
+        assert_eq!(sizes.iter().sum::<u64>(), total);
     }
 
     #[test]
-    fn aes_argon2_roundtrip_and_tamper_rejection() {
-        let salt: [u8; SALT_LEN] = [7u8; SALT_LEN];
-        let nonce: [u8; NONCE_LEN] = [9u8; NONCE_LEN];
-        let kdf: KdfParams = KdfParams {
-            m_cost_kib: 8_192,
-            t_cost: 1,
-            p_cost: 1,
-        };
-        let plain: &[u8] = b"mwaune test archive bytes";
-
-        let ct: Vec<u8> =
-            encrypt_payload(plain, "hunter2", &salt, &nonce, kdf).unwrap();
-        let pt: Vec<u8> =
-            decrypt_payload(&ct, "hunter2", &salt, &nonce, kdf).unwrap();
-        assert_eq!(pt, plain);
-
-        let wrong: Result<Vec<u8>, SyncError> =
-            decrypt_payload(&ct, "wrong", &salt, &nonce, kdf);
-        assert!(matches!(
-            wrong,
-            Err(SyncError::DecryptionFailed(_))
-        ));
-    }
-
-    #[test]
-    fn v2_dek_wrap_and_object_chunk_aad_binding() {
+    fn v3_dek_wrap_and_object_chunk_aad_binding() {
         let dek: Zeroizing<[u8; KEY_LEN]> = Zeroizing::new([42u8; KEY_LEN]);
         let salt: [u8; SALT_LEN] = [3u8; SALT_LEN];
         let wrap_nonce: [u8; NONCE_LEN] = [5u8; NONCE_LEN];
@@ -1036,6 +1076,61 @@ mod tests {
             wrong_aad,
             Err(SyncError::DecryptionFailed(_))
         ));
+    }
+
+    #[test]
+    fn parse_ls_remote_head_extracts_branch_and_sha() {
+        let sample: &str = "ref: refs/heads/main\tHEAD\n0123456789abcdef0123456789abcdef01234567\tHEAD\n";
+        let parsed: Option<(Option<String>, String)> =
+            parse_ls_remote_head(sample);
+        assert_eq!(
+            parsed,
+            Some((
+                Some("main".to_string()),
+                "0123456789abcdef0123456789abcdef01234567".to_string()
+            ))
+        );
+        assert_eq!(parse_ls_remote_head(""), None);
+    }
+
+    #[test]
+    fn atomic_object_roundtrip_encrypted_and_compressed() {
+        let tmp_repo: PathBuf = std::env::temp_dir().join(format!(
+            "mwaune-sync-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let keys: VaultKeys = derive_vault_keys(&[7u8; KEY_LEN]);
+        let plain: &[u8] = br#"{"id":"abc","title":"Atomic Record"}"#;
+        let oid: String = hash_bytes_object_id(plain, Some(&keys.obj_id_key));
+
+        let chunks: Vec<ChunkEntry> = write_bytes_chunks(
+            plain,
+            &oid,
+            true,
+            &tmp_repo,
+            Some(&keys.obj_enc_key),
+        )
+        .unwrap();
+
+        let entry: VaultEntry = VaultEntry {
+            kind: EntryKind::Meta,
+            rel_path: "meta/abc.json".to_string(),
+            object_id: oid,
+            plain_size: plain.len() as u64,
+            compressed: true,
+            chunks,
+        };
+
+        let (restored, _): (Vec<u8>, usize) = read_entry_bytes(
+            &entry,
+            &tmp_repo,
+            Some(&keys.obj_enc_key),
+            Some(&keys.obj_id_key),
+        )
+        .unwrap();
+        assert_eq!(restored, plain);
+
+        let _: Result<(), std::io::Error> = fs::remove_dir_all(&tmp_repo);
     }
 
     #[test]
