@@ -8,4 +8,27 @@
     - sync versions
 - Add a manpage
 - Make a full test suite for all chunks of the codebase
+    - frontend
+    - tauri backend
+    - cli
+    - nix (maybe)
 - Make a full GitHub and Codeberg CI/CD
+- Add ability to drag and drop packages
+- Allow the back button to bring you back
+- Make a website in `./web` that hosts documentation, write it in Elm
+- Conflict resolution GUI for syncing
+- Restore from vault window and pulling ability
+- Consider using `devenv`
+- Text to speech
+- Reading queue system
+- Error notification system
+- Be able to see books in a grid
+- Complete documentation on how to use
+- Packaging
+    - `gvpkgs`
+    - `nur`
+    - `nixpkgs`
+    - `pacstall`
+    - `pkgit`
+    - `flatpak`
+    - `guix`

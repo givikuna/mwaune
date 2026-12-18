@@ -63,7 +63,7 @@
             name = "mwaune";
             desktopName = "mwaune";
             genericName = "Book & Paper Manager";
-            comment = "Local TUI-inspired book and paper reader & library manager";
+            comment = "Local book and paper reader & library manager";
             exec = "mwaune %U";
             icon = "mwaune";
             terminal = false;
@@ -188,7 +188,7 @@
             TAURI_WEBVIEW = "webkit2gtk";
 
             meta = with pkgs.lib; {
-              description = "Local TUI-inspired book and paper management platform";
+              description = "Local book and paper management platform";
               homepage = "https://github.com/givikuna/mwaune";
               license = licenses.mit;
               mainProgram = "mwaune";

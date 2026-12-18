@@ -5,7 +5,6 @@
   pkgs,
   ...
 }:
-
 let
   cfg = config.programs.mwaune;
   shared = import ./options.nix { inherit lib; };

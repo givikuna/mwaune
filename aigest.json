@@ -55,6 +55,35 @@
                     "./Cargo.toml"
                 ]
             }
+        },
+        "docs": {
+            "includeOnly": {
+                "dirs": ["./docs", "./tests", "./web"],
+                "files": [
+                    "./README.md",
+                    "./Architecture.md",
+                    "./CODE_OF_CONDUCT.md",
+                    "./narancia.txt",
+                    "./LICENSE",
+                    "./package.json",
+                    "./TODO.md",
+                    "./tsconfig.json",
+                    "./vite.config.ts",
+                    "./eslint.config.js",
+                    "./flake.nix",
+                    "./.gitignore",
+                    "./.gitattributes",
+                    "./Cargo.toml",
+                    "./src-tauri/Cargo.toml",
+                    "./src-tauri/tauri.conf.json",
+                    "./.prettierrc",
+                    "./.version",
+                    "./.narancia.json",
+                    "./.envrc",
+                    "./index.html",
+                    "./global.d.ts"
+                ]
+            }
         }
     }
 }
