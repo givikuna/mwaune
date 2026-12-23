@@ -32,3 +32,14 @@
     - `pkgit`
     - `flatpak`
     - `guix`
+- Make libraries be able to work cleanly without requiring git repos
+- Make a data collection system for yearly wraps and history of what you're doing when you're reading and what genres and at what times and all
+- Have an option for the GUI to be a bit nicer
+- Get a logo
+- Have a complex filtering system where you can choose AND and OR of authors, genres, languages, types, formats, years, book sizes, and all
+- Have a system for comic books
+- Make a versioned roadmap
+- Make a proper CONTRIBUTING.md file
+- Make a proper SECURITY.md file
+- Make a proper CODE_OF_CONDUCT.md file
+- Make an proper Architecture.md file
